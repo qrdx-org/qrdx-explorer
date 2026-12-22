@@ -23,8 +23,8 @@ const VERIFIED: Record<NetworkType, VerifiedToken[]> = {
   mainnet: [],
   testnet: [
     {
-      // Created at block 9,837 after the regenesis onto node 3.0.0; 18 decimals.
-      address: '0xa0ad4f35bf2d518a62ebb7e39a32a8f791703362',
+      // Created at block 13,568 after the regenesis onto node 3.1.0; 18 decimals.
+      address: '0xb945b8f08aa5c90d8ebfe7d13bf6bbba0a4c03b6',
       symbol: 'USDC',
       name: 'USD Coin',
       logo: '/tokens/usdc.svg',
