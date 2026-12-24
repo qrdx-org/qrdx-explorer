@@ -2,8 +2,8 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { useTheme } from 'next-themes'
-import { AreaSeries, CandlestickSeries, ColorType, CrosshairMode, HistogramSeries, LineStyle, createChart, type IChartApi, type ISeriesApi, type UTCTimestamp } from 'lightweight-charts'
-import { CandlestickChart, LineChart } from 'lucide-react'
+import { AreaSeries, CandlestickSeries, ColorType, CrosshairMode, HistogramSeries, LineStyle, createChart, type AutoscaleInfo, type IChartApi, type ISeriesApi, type UTCTimestamp } from 'lightweight-charts'
+import { Segment, Shimmer } from '@/components/motion'
 import { getCandles, type MarketCandle } from '@/lib/qrdx/indexed'
 import { getActiveNetwork } from '@/lib/qrdx/client'
 import { inv, n18 } from '@/lib/math/decimal'
@@ -67,6 +67,20 @@ function decimals(x: number): number {
  * time, book fills and pool swaps alike. `invert` shows the pair the other way
  * round (e.g. a token priced in QRDX when the node quotes QRDX per token).
  */
+/**
+ * The highest price worth making room for, when a few trades lie so far above the rest that drawing them
+ * whole would press everything else flat. Judged by where candles opened and closed, since one stray trade
+ * makes a long wick but seldom moves a close; wicks within reach of those still count.
+ */
+function usual(rows: Row[]): { lo: number; hi: number } | null {
+  if (rows.length < 8) return null
+  const bodies = rows.flatMap((r) => [r.o, r.c]).sort((a, b) => a - b)
+  const top = bodies[Math.round((bodies.length - 1) * 0.95)]
+  const highest = rows.reduce((m, r) => Math.max(m, r.h), 0)
+  const near = rows.reduce((m, r) => (r.h <= top * 2.5 ? Math.max(m, r.h) : m), top)
+  return highest > near * 3 ? { lo: rows.reduce((m, r) => Math.min(m, r.l), Infinity), hi: near * 1.05 } : null
+}
+
 /** The trade API's candles in dollars (`?unit=usd`, qrdx-trade spotCandlesUsd), as chart rows. */
 async function usdCandles(base: string, quote: string, interval: string): Promise<{ rows: Row[]; label: string } | null> {
   const api = getActiveNetwork().tradeApiUrl
@@ -103,6 +117,10 @@ export function PriceChart({
   const chart = useRef<IChartApi | null>(null)
   const series = useRef<{ c: ISeriesApi<'Candlestick'>; a: ISeriesApi<'Area'>; v: ISeriesApi<'Histogram'> } | null>(null)
   const byTime = useRef(new Map<number, Row>())
+  // The range drawn: one freak trade would otherwise press every other candle flat.
+  const range = useRef<{ lo: number; hi: number } | null>(null)
+  const [cut, setCut] = useState(false)
+  const placed = useRef('')
   const { resolvedTheme } = useTheme()
 
   useEffect(() => {
@@ -119,7 +137,7 @@ export function PriceChart({
     load().catch(() => live && setRows([]))
     const t = setInterval(() => {
       load().catch(() => undefined)
-    }, 30_000)
+    }, 10_000)
     return () => {
       live = false
       clearInterval(t)
@@ -141,11 +159,20 @@ export function PriceChart({
       timeScale: { borderColor: cssColor('--border'), timeVisible: true, secondsVisible: false },
     })
     const cs = c.addSeries(CandlestickSeries, { upColor: cssColor('--bid'), downColor: cssColor('--ask'), wickUpColor: cssColor('--bid'), wickDownColor: cssColor('--ask'), borderVisible: false })
-    const as = c.addSeries(AreaSeries, { lineColor: cssColor('--primary'), topColor: cssColor('--primary', 0.25), bottomColor: cssColor('--primary', 0), lineWidth: 2, visible: false })
+    const as = c.addSeries(AreaSeries, { lineColor: cssColor('--foreground'), topColor: cssColor('--foreground', 0.18), bottomColor: cssColor('--foreground', 0), lineWidth: 2, visible: false })
     const vs = c.addSeries(HistogramSeries, { priceScaleId: 'v', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false })
     c.priceScale('v').applyOptions({ scaleMargins: { top: 0.85, bottom: 0 } })
     c.subscribeCrosshairMove((p) => setHover(typeof p.time === 'number' ? (byTime.current.get(p.time) ?? null) : null))
+    const fit = (original: () => AutoscaleInfo | null): AutoscaleInfo | null => {
+      const all = original()
+      if (!all?.priceRange || !range.current) return all
+      const { lo, hi } = range.current
+      return { ...all, priceRange: { minValue: Math.max(all.priceRange.minValue, lo), maxValue: Math.min(all.priceRange.maxValue, hi) } }
+    }
+    cs.applyOptions({ autoscaleInfoProvider: fit })
+    as.applyOptions({ autoscaleInfoProvider: fit })
     chart.current = c
+    placed.current = ''
     series.current = { c: cs, a: as, v: vs }
     return () => {
       c.remove()
@@ -163,6 +190,8 @@ export function PriceChart({
     const s = series.current
     if (!s || !rows) return
     byTime.current = new Map(rows.map((r) => [r.t, r]))
+    range.current = usual(rows)
+    setCut(!!range.current)
     const dp = decimals(rows[rows.length - 1]?.c ?? 1)
     const fmt = { type: 'price' as const, precision: dp, minMove: Math.pow(10, -dp) }
     s.c.applyOptions({ priceFormat: fmt })
@@ -170,61 +199,74 @@ export function PriceChart({
     s.c.setData(rows.map((r) => ({ time: r.t as UTCTimestamp, open: r.o, high: r.h, low: r.l, close: r.c })))
     s.a.setData(rows.map((r) => ({ time: r.t as UTCTimestamp, value: r.c })))
     s.v.setData(rows.map((r) => ({ time: r.t as UTCTimestamp, value: r.v, color: r.c >= r.o ? cssColor('--bid', 0.3) : cssColor('--ask', 0.3) })))
-    if (rows.length > 80) chart.current?.timeScale().fitContent()
+    // Placed once per chart: a later reading must not undo where the reader has moved it.
+    const key = `${market}|${interval}|${unit}`
+    if (!rows.length || placed.current === key) return
+    placed.current = key
+    const time = chart.current?.timeScale()
+    if (rows.length > 80) time?.fitContent()
     else {
-      chart.current?.timeScale().applyOptions({ barSpacing: 9 })
-      chart.current?.timeScale().scrollToRealTime()
+      time?.applyOptions({ barSpacing: Math.min(26, Math.max(9, (time.width() || 0) / (rows.length + 4))) })
+      time?.scrollToRealTime()
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows, resolvedTheme])
 
   const shown = hover ?? rows?.[rows.length - 1] ?? null
   const dp = decimals(shown?.c ?? 1)
   return (
     <div>
-      <div className="flex flex-wrap items-center gap-1 border-b px-3 py-2">
-        {INTERVALS.map((i) => (
-          <button key={i} onClick={() => setInterval_(i)} className={cn('rounded-md px-2 py-1 text-xs font-medium', i === interval ? 'bg-accent text-foreground' : 'text-muted-foreground hover:text-foreground')}>
-            {i}
-          </button>
-        ))}
-        <span className="mx-1 h-4 w-px bg-border" />
-        <button aria-label="Candles" onClick={() => setKind('candles')} className={cn('rounded-md p-1.5', kind === 'candles' ? 'bg-accent' : 'text-muted-foreground')}>
-          <CandlestickChart className="h-3.5 w-3.5" />
-        </button>
-        <button aria-label="Line" onClick={() => setKind('line')} className={cn('rounded-md p-1.5', kind === 'line' ? 'bg-accent' : 'text-muted-foreground')}>
-          <LineChart className="h-3.5 w-3.5" />
-        </button>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b px-3 py-2 sm:px-4">
+        <Segment quiet size="xs" label="A candle is" value={interval} onChange={setInterval_} options={INTERVALS.map((i) => ({ value: i, label: i }))} />
+        <Segment
+          quiet
+          size="xs"
+          label="Kind of chart"
+          value={kind}
+          onChange={setKind}
+          options={[
+            { value: 'candles', label: 'Candles' },
+            { value: 'line', label: 'Line' },
+          ]}
+        />
         {usd && usd.quoteSymbol.toUpperCase() !== 'USD' && (
-          <div className="ml-1.5 flex rounded-md bg-muted p-0.5 text-[11px]" role="group" aria-label="Price in">
-            {(
-              [
-                ['quote', usd.quoteSymbol],
-                ['usd', 'USD'],
-              ] as const
-            ).map(([u, text]) => (
-              <button key={u} onClick={() => setUnit(u)} aria-pressed={unit === u} className={cn('rounded px-1.5 py-0.5 font-medium', unit === u ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground')}>
-                {text}
-              </button>
-            ))}
-          </div>
+          <Segment
+            quiet
+            size="xs"
+            label="Price in"
+            value={unit}
+            onChange={setUnit}
+            options={[
+              { value: 'quote', label: usd.quoteSymbol },
+              { value: 'usd', label: 'Dollars' },
+            ]}
+          />
         )}
-        <span className="ml-auto truncate text-[11px] text-muted-foreground">{unit === 'usd' && usd ? (usdLabel ?? 'No USD price for this pair') : `${label} · node trades`}</span>
+        <span className="ml-auto truncate text-xs text-muted-foreground">{unit === 'usd' && usd ? (usdLabel ?? 'No dollar price for this pair') : label}</span>
       </div>
       <div className="relative" style={{ height }}>
         <div ref={box} className="absolute inset-0" />
         {shown && (
-          <div className="num pointer-events-none absolute left-3 top-2 z-10 flex gap-3 text-[11px] text-muted-foreground">
-            {(['o', 'h', 'l', 'c'] as const).map((k) => (
-              <span key={k}>
-                {k.toUpperCase()} <span className={shown.c >= shown.o ? 'text-bid' : 'text-ask'}>{shown[k].toFixed(dp)}</span>
+          <div className="num pointer-events-none absolute left-3 right-20 top-2.5 z-10 flex flex-wrap items-start gap-x-3 text-[11px] text-muted-foreground [&>*]:rounded [&>*]:bg-card/75 [&>*]:px-1">
+            {hover && <span>{new Date(hover.t * 1000).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>}
+            {(
+              [
+                ['o', 'open'],
+                ['h', 'high'],
+                ['l', 'low'],
+                ['c', 'close'],
+              ] as const
+            ).map(([k, word]) => (
+              // A phone shows all four only for the bar being touched.
+              <span key={k} className={cn(!hover && k !== 'c' && 'hidden sm:block')}>
+                {word} <span className={shown.c >= shown.o ? 'text-bid' : 'text-ask'}>{shown[k].toFixed(dp)}</span>
               </span>
             ))}
+            {cut && <p>A few trades were far off the rest and run out of the chart.</p>}
           </div>
         )}
-        {rows && !rows.length && (
-          <div className="absolute inset-0 flex items-center justify-center text-sm text-muted-foreground">No trades on this market yet.</div>
-        )}
-        {!rows && <div className="absolute inset-0 flex items-center justify-center text-sm text-muted-foreground">Loading chart…</div>}
+        {rows && !rows.length && <div className="absolute inset-0 flex items-center justify-center text-[13px] text-muted-foreground">No trades on this market yet.</div>}
+        {!rows && <Shimmer className="absolute inset-4 rounded-lg" />}
       </div>
     </div>
   )

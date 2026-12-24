@@ -1,161 +1,247 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import Link from 'next/link'
-import { Coins, Search } from 'lucide-react'
+import { ArrowDown, LayoutGrid, Rows3, Search } from 'lucide-react'
 import { Sparkline } from '@/components/charts/Bars'
-import { useUsdPrices, usdOf } from '@/components/explorer/data'
-import { Panel, Pill, Tile, fmtCompact, fmtNum, fmtPct, fmtUsd, toneOf } from '@/components/explorer/ui'
-import { getCandles, getMarkets, getTokens, isNativeAsset, type NativeToken, type Ticker } from '@/lib/qrdx/indexed'
-import { inv, n18 } from '@/lib/math/decimal'
-import { ImpersonationPill, TokenAvatar, VerifiedMark } from '@/components/profile/ProfileBits'
-import { verifiedToken } from '@/lib/verified-tokens'
+import { INK, StarButton } from '@/components/explorer/common'
+import { useTokenMap } from '@/components/explorer/data'
+import { byStanding, useLine, useTokenRows, type TokenRow } from '@/components/explorer/token-rows'
+import { TokenCard } from '@/components/explorer/TokenCard'
+import { Panel, Pill, Table, TD, TH, fmtCompact, fmtNum, fmtPct, fmtUsd, toneOf } from '@/components/explorer/ui'
+import { Nothing, PageHeader, PillButton, Segment, Shimmer, Stats, WRAP } from '@/components/motion'
+import { TokenAvatar, VerifiedMark } from '@/components/profile/ProfileBits'
+import { assetSymbol, tradeLink } from '@/lib/qrdx/indexed'
 import { cn } from '@/lib/utils'
 
-interface Row {
-  token: NativeToken
-  market: Ticker | null
-  isBase: boolean
-  other: string | null
-  last: string | null
-  change: string | null
-  trades: number
-  volume: number
+type Filter = 'all' | 'verified' | 'traded' | 'fixed'
+type Column = 'standing' | 'price' | 'change' | 'volume' | 'cap' | 'supply' | 'age'
+
+const BY: Record<Exclude<Column, 'standing'>, (r: TokenRow) => number> = {
+  price: (r) => Number(r.usd?.price ?? 0),
+  change: (r) => r.change ?? -Infinity,
+  volume: (r) => r.paid ?? r.trades / 1e9,
+  cap: (r) => r.cap ?? 0,
+  supply: (r) => Number(r.token.total_supply),
+  age: (r) => r.token.created_height,
 }
 
-/** Every native token, with its most active market: price, 24 h change, volume and a day's sparkline. */
+/** Every coin on the chain: its price, its day, and how much of it there is and could be. */
 export default function TokensPage() {
-  const [tokens, setTokens] = useState<NativeToken[] | null>(null)
-  const [markets, setMarkets] = useState<Ticker[]>([])
-  const [sparks, setSparks] = useState<Record<string, number[]>>({})
-  const [q, setQ] = useState('')
+  const { rows, ready } = useTokenRows({ native: true })
+  const tokens = useTokenMap()
+  const [text, setText] = useState('')
+  const [filter, setFilter] = useState<Filter>('all')
+  const [sort, setSort] = useState<{ by: Column; up: boolean }>({ by: 'standing', up: false })
+  const [look, setLook] = useState<'list' | 'cards'>('list')
 
-  useEffect(() => {
-    getTokens().then(setTokens).catch(() => setTokens([]))
-    getMarkets('spot').then(setMarkets).catch(() => setMarkets([]))
-  }, [])
-
-  const rows = useMemo<Row[]>(() => {
-    return (tokens ?? []).map((token) => {
-      const a = token.token_address.toLowerCase()
-      const mine = markets.filter((m) => m.base.toLowerCase() === a || m.quote.toLowerCase() === a).sort((x, y) => y.trades_24h - x.trades_24h)
-      const m = mine[0] ?? null
-      if (!m) return { token, market: null, isBase: true, other: null, last: null, change: null, trades: 0, volume: 0 }
-      const isBase = m.base.toLowerCase() === a
-      const conv = (x: string | null) => (x ? (isBase ? n18(x) : inv(n18(x))) : null)
-      const last = conv(m.last_price ?? m.amm_price ?? null)
-      const open = conv(m.open_24h)
-      return {
-        token,
-        market: m,
-        isBase,
-        other: isBase ? m.quote : m.base,
-        last,
-        change: last && open && Number(open) > 0 ? ((Number(last) / Number(open) - 1) * 100).toFixed(2) : null,
-        trades: mine.reduce((s, x) => s + x.trades_24h, 0),
-        volume: mine.reduce((s, x) => s + Number(x.base.toLowerCase() === a ? x.volume_24h : x.quote_volume_24h), 0),
-      }
+  const q = text.trim().toLowerCase()
+  const shown = useMemo(() => {
+    const list = rows.filter((r) => {
+      const t = r.token
+      if (q && !`${t.symbol} ${t.name} ${t.token_address}`.toLowerCase().includes(q)) return false
+      return filter === 'all' || (filter === 'verified' ? r.verified : filter === 'traded' ? r.trades > 0 : t.token_address !== 'QRDX' && !t.mint_authority)
     })
-  }, [tokens, markets])
+    if (sort.by === 'standing') return list.sort(byStanding)
+    const f = BY[sort.by]
+    return list.sort((a, b) => (sort.up ? f(a) - f(b) : f(b) - f(a)))
+  }, [rows, q, filter, sort])
 
-  useEffect(() => {
-    for (const r of rows) {
-      if (!r.market || sparks[r.token.token_address]) continue
-      getCandles(r.market.market, '1h', 24)
-        .then((c) => setSparks((s) => ({ ...s, [r.token.token_address]: c.map((x) => (r.isBase ? Number(n18(x.close)) : Number(inv(n18(x.close)) ?? 0))) })))
-        .catch(() => undefined)
-    }
-  }, [rows]) // eslint-disable-line react-hooks/exhaustive-deps
+  const head = (by: Column, label: string, className?: string) => (
+    <th className={cn(TH, 'text-right', className)} aria-sort={sort.by === by ? (sort.up ? 'ascending' : 'descending') : undefined}>
+      <button type="button" onClick={() => setSort((s) => (s.by !== by ? { by, up: false } : s.up ? { by: 'standing', up: false } : { by, up: true }))} className={cn('relative uppercase tracking-[0.1em] hover:text-foreground', sort.by === by && 'text-foreground')}>
+        {label}
+        <ArrowDown className={cn('absolute -left-4 top-1/2 h-3 w-3 -translate-y-1/2 transition-[transform,opacity] duration-300', sort.by !== by && 'opacity-0', sort.up && sort.by === by && 'rotate-180')} />
+      </button>
+    </th>
+  )
 
-  const prices = useUsdPrices([...(tokens ?? []).map((t) => t.token_address), 'QRDX'])
-  const sym = (a: string | null) => (!a ? '' : isNativeAsset(a) ? 'QRDX' : (tokens ?? []).find((t) => t.token_address.toLowerCase() === a.toLowerCase())?.symbol ?? a.slice(0, 8))
-  const needle = q.trim().toLowerCase()
-  const shown = rows
-    .filter((r) => !needle || r.token.symbol.toLowerCase().includes(needle) || r.token.name.toLowerCase().includes(needle) || r.token.token_address.includes(needle))
-    // Verified tokens lead: a copy with the same symbol must never sit above the real one.
-    .sort((a, b) => Number(!!verifiedToken(b.token.token_address)) - Number(!!verifiedToken(a.token.token_address)) || b.trades - a.trades || b.volume - a.volume || b.token.created_height - a.token.created_height)
-  const traded = rows.filter((r) => r.market).length
+  const own = rows.filter((r) => r.token.token_address !== 'QRDX')
+  const traded = own.reduce((s, r) => s + (r.paid ?? 0), 0)
+  const trades = own.reduce((s, r) => s + r.trades, 0)
+  const launch = tradeLink('/launch')
 
   return (
-    <div className="mx-auto max-w-7xl px-4 py-6">
-      <section className="hero-glow -mx-4 border-b px-4 pb-6 pt-2">
-        <p className="text-xs font-medium uppercase tracking-[0.18em] text-muted-foreground">Native tokens</p>
-        <h1 className="mt-2 text-3xl font-semibold tracking-tight">Tokens</h1>
-        <p className="mt-2 max-w-2xl text-sm text-muted-foreground">
-          Every token on QRDX is native: a registry entry and balances in the consensus ledger, tradable against QRDX and each other on the
-          chain&apos;s order books and pools.
-        </p>
-        <div className="mt-6 grid grid-cols-2 gap-3 md:grid-cols-4">
-          <Tile label="Tokens" value={tokens ? tokens.length : '—'} />
-          <Tile label="With a market" value={tokens ? traded : '—'} />
-          <Tile label="Spot markets" value={markets.length} />
-          <Tile label="Trades, 24h" value={markets.reduce((s, m) => s + m.trades_24h, 0).toLocaleString()} />
-        </div>
-      </section>
-
-      <Panel
-        className="mt-6"
-        title="All tokens"
-        icon={<Coins className="h-4 w-4" />}
-        right={
-          <span className="flex items-center gap-2 rounded-md border bg-background px-2">
-            <Search className="h-3.5 w-3.5 text-muted-foreground" />
-            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter" className="h-7 w-40 bg-transparent text-sm outline-none" />
-          </span>
+    <div>
+      <PageHeader
+        eyebrow="Tokens"
+        title={[{ text: 'Every coin, and who' }, { text: 'controls it', serif: true }]}
+        text="Tokens here are kept by the chain itself, so it can say what each issuer may still do: make more, freeze it, or nothing at all."
+        actions={
+          launch && (
+            <PillButton arrow onClick={() => window.open(launch, '_blank', 'noopener')}>
+              Make one
+            </PillButton>
+          )
         }
       >
-        <div className="overflow-x-auto">
-          <table className="num w-full text-sm">
-            <thead className="text-[11px] uppercase tracking-wide text-muted-foreground">
-              <tr className="border-b text-left">
-                <th className="px-4 py-2.5 font-medium">Token</th>
-                <th className="px-3 py-2.5 text-right font-medium">Price</th>
-                <th className="px-3 py-2.5 text-right font-medium">24h</th>
-                <th className="px-3 py-2.5 font-medium">Last 24h</th>
-                <th className="px-3 py-2.5 text-right font-medium">Market cap</th>
-                <th className="px-3 py-2.5 text-right font-medium">Volume 24h</th>
-                <th className="px-4 py-2.5 text-right font-medium">Supply</th>
-              </tr>
-            </thead>
-            <tbody>
-              {shown.map((r) => {
-                const usd = usdOf(prices, r.token.token_address)
-                const change = usd?.change24h ?? r.change
-                return (
-                  <tr key={r.token.token_address} className="border-b last:border-b-0 hover:bg-accent/40">
-                    <td className="px-4 py-2.5">
-                      <Link href={`/address/${r.token.token_address}`} className="flex items-center gap-3">
-                        <TokenAvatar address={r.token.token_address} symbol={r.token.symbol} size={30} />
-                        <span className="min-w-0">
-                          <span className="block font-medium">
-                            {r.token.symbol} <VerifiedMark address={r.token.token_address} /> {!r.token.mint_authority && <Pill className="ml-1">fixed</Pill>}
-                            <ImpersonationPill token={r.token} className="ml-1" />
-                          </span>
-                          <span className="block truncate text-xs text-muted-foreground">{r.token.name}</span>
-                        </span>
-                      </Link>
-                    </td>
-                    <td className="px-3 py-2.5 text-right">
-                      {usd ? fmtUsd(Number(usd.price)) : r.last ? `${fmtNum(r.last, 8)} ${sym(r.other)}` : '—'}
-                      {usd && r.last && <span className="block text-xs text-muted-foreground">{fmtNum(r.last, 8)} {sym(r.other)}</span>}
-                    </td>
-                    <td className={cn('px-3 py-2.5 text-right', toneOf(change))}>{fmtPct(change)}</td>
-                    <td className="px-3 py-2.5">
-                      <Sparkline points={sparks[r.token.token_address] ?? []} up={change === null ? undefined : Number(change) >= 0} />
-                    </td>
-                    <td className="px-3 py-2.5 text-right">{usd ? fmtCompact(Number(usd.price) * Number(r.token.total_supply), '$') : '—'}</td>
-                    <td className="px-3 py-2.5 text-right">
-                      {r.volume ? fmtCompact(r.volume) : '—'} <span className="text-xs text-muted-foreground">{r.volume ? r.token.symbol : ''}</span>
-                    </td>
-                    <td className="px-4 py-2.5 text-right text-muted-foreground">{fmtCompact(r.token.total_supply)}</td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
-          {!tokens && <p className="py-10 text-center text-sm text-muted-foreground">Loading tokens…</p>}
+        <Stats
+          items={[
+            { label: 'Tokens', value: ready ? own.length.toLocaleString('en-US') : '…', sub: 'and QRDX itself' },
+            { label: 'Verified', value: ready ? own.filter((r) => r.verified).length.toLocaleString('en-US') : '…', sub: 'checked by QRDX to be what they say' },
+            { label: 'Trades today', value: ready ? trades.toLocaleString('en-US') : '…', sub: `on ${new Set(own.map((r) => r.market?.market).filter(Boolean)).size} markets` },
+            { label: 'Traded today', value: ready ? (traded ? fmtCompact(traded, '$') : '–') : '…', sub: 'where there is a dollar price' },
+          ]}
+        />
+      </PageHeader>
+      <div className={cn(WRAP, 'space-y-5 py-8')}>
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="field flex h-10 w-full items-center gap-2.5 rounded-full px-4 sm:w-72">
+            <Search className="h-4 w-4 text-muted-foreground" />
+            <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Name, symbol or address" aria-label="Find a token" className="w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground" />
+          </label>
+          <Segment<Filter>
+            label="Which tokens"
+            value={filter}
+            onChange={setFilter}
+            options={[
+              { value: 'all', label: 'All' },
+              { value: 'verified', label: 'Verified' },
+              { value: 'traded', label: 'Traded today' },
+              { value: 'fixed', label: 'Fixed supply' },
+            ]}
+          />
+          <div className="ml-auto">
+            <Segment<'list' | 'cards'>
+              label="Show as"
+              value={look}
+              onChange={setLook}
+              options={[
+                { value: 'list', label: 'List', icon: <Rows3 className="h-3.5 w-3.5" /> },
+                { value: 'cards', label: 'Cards', icon: <LayoutGrid className="h-3.5 w-3.5" /> },
+              ]}
+            />
+          </div>
         </div>
-      </Panel>
+        {!ready ? (
+          <Panel>
+            <div className="space-y-5 p-5">
+              {[100, 92, 96].map((w) => (
+                <Shimmer key={w} className="h-9" style={{ width: `${w}%` }} />
+              ))}
+            </div>
+          </Panel>
+        ) : !shown.length ? (
+          <Panel>
+            <Nothing
+              title="None like that"
+              action={
+                <PillButton
+                  variant="outline"
+                  className="h-9 text-[13px]"
+                  onClick={() => {
+                    setText('')
+                    setFilter('all')
+                  }}
+                >
+                  Show them all
+                </PillButton>
+              }
+            />
+          </Panel>
+        ) : look === 'cards' ? (
+          <div className="rise-in grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {shown.map((r) => (
+              <TokenCard key={r.token.token_address} row={r} />
+            ))}
+          </div>
+        ) : (
+          <Panel className="rise-in">
+            <Table
+              head={
+                <>
+                  <th className={TH}>Token</th>
+                  {head('price', 'Price')}
+                  {head('change', 'A day', 'hidden sm:table-cell')}
+                  <th className={cn(TH, 'hidden text-right md:table-cell')}>Trend</th>
+                  {head('volume', 'Traded', 'hidden sm:table-cell')}
+                  {head('cap', 'All of it', 'hidden lg:table-cell')}
+                  {head('supply', 'Supply', 'hidden lg:table-cell')}
+                  <th className={cn(TH, 'w-10')}>
+                    <span className="sr-only">Star</span>
+                  </th>
+                </>
+              }
+            >
+              {shown.map((r) => (
+                <TokenLine key={r.token.token_address} row={r} unit={r.other ? assetSymbol(r.other, tokens) : ''} />
+              ))}
+            </Table>
+          </Panel>
+        )}
+      </div>
     </div>
+  )
+}
+
+function TokenLine({ row, unit }: { row: TokenRow; unit: string }) {
+  const { token: t, usd, last, change } = row
+  const native = t.token_address === 'QRDX'
+  const line = useLine(row.market, row.isBase)
+  const max = Number(t.max_supply ?? 0)
+  return (
+    <tr data-row={row.href} className="border-b border-foreground/[0.07] transition-colors last:border-b-0">
+      <td className={cn(TD, 'py-3')}>
+        <span className="flex items-center gap-3">
+          <TokenAvatar address={native ? null : t.token_address} symbol={t.symbol} size={32} />
+          <span className="min-w-0">
+            <span className="flex items-center gap-1.5 font-medium">
+              {native ? (
+                t.symbol
+              ) : (
+                <Link href={row.href} data-peek={`address:${t.token_address}`} className={INK}>
+                  {t.symbol}
+                </Link>
+              )}
+              <VerifiedMark address={t.token_address} />
+              {row.copy && (
+                <Pill tone="warn" title="It uses a verified token’s name without being it">
+                  Not the verified one
+                </Pill>
+              )}
+            </span>
+            <span className="block max-w-[14rem] truncate text-xs text-muted-foreground">{t.name}</span>
+          </span>
+        </span>
+      </td>
+      <td className={cn(TD, 'whitespace-nowrap text-right')}>
+        {usd ? (
+          fmtUsd(Number(usd.price))
+        ) : last ? (
+          <>
+            {fmtNum(last, 6)} <span className="text-muted-foreground">{unit}</span>
+          </>
+        ) : (
+          <span className="text-muted-foreground">no market</span>
+        )}
+        {change != null && <span className={cn('block text-xs sm:hidden', toneOf(change))}>{fmtPct(change)}</span>}
+      </td>
+      <td className={cn(TD, 'hidden text-right sm:table-cell', toneOf(change))}>{change != null ? fmtPct(change) : <span className="text-muted-foreground">–</span>}</td>
+      <td className={cn(TD, 'hidden md:table-cell')}>
+        <Sparkline points={(line ?? []).map((p) => p.v)} up={change == null || change === 0 ? undefined : change > 0} className="ml-auto" />
+      </td>
+      <td className={cn(TD, 'hidden whitespace-nowrap text-right sm:table-cell')}>
+        {row.trades ? (
+          <>
+            {row.paid != null ? fmtCompact(row.paid, '$') : fmtCompact(row.volume)}
+            <span className="block text-xs text-muted-foreground">{row.trades.toLocaleString('en-US')} trades</span>
+          </>
+        ) : (
+          <span className="text-muted-foreground">–</span>
+        )}
+      </td>
+      <td className={cn(TD, 'hidden text-right lg:table-cell')}>{row.cap != null ? fmtCompact(row.cap, '$') : <span className="text-muted-foreground">–</span>}</td>
+      <td className={cn(TD, 'hidden whitespace-nowrap text-right lg:table-cell')}>
+        {native ? (
+          <span className="text-muted-foreground">–</span>
+        ) : (
+          <>
+            {fmtCompact(t.total_supply)}
+            <span className="block text-xs text-muted-foreground">{max ? `of ${fmtCompact(max)}` : t.mint_authority ? 'no limit' : 'fixed'}</span>
+          </>
+        )}
+      </td>
+      <td className={cn(TD, 'pl-0')}>{!native && <StarButton kind="address" id={t.token_address} label={t.symbol} compact />}</td>
+    </tr>
   )
 }

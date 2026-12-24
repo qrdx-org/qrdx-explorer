@@ -1,22 +1,24 @@
 'use client'
 
 import { useMemo, useState } from 'react'
-import { Blocks, ChevronLeft, ChevronRight, ChevronsLeft, Clock, Database, Gauge, Layers, Pause, Play, Timer } from 'lucide-react'
-import SearchBar from '@/components/explorer/SearchBar'
-import { useChain } from '@/components/explorer/ChainProvider'
-import { BlockTimeChart, EpochProgress } from '@/components/explorer/consensus'
+import { ChevronLeft, ChevronRight, ChevronsLeft, Pause, Play } from 'lucide-react'
+import { ChainTape, TapeKey } from '@/components/explorer/ChainTape'
+import { RowsLoading } from '@/components/explorer/common'
+import { BlockTimeChart } from '@/components/explorer/consensus'
+import { GoTo } from '@/components/explorer/GoTo'
 import { useChainStats, useHeaders, useLiveBlocks } from '@/components/explorer/hooks'
 import { BlocksTable } from '@/components/explorer/live-blocks'
-import { Panel, Tile } from '@/components/explorer/ui'
-import type { LiveBlock } from '@/lib/qrdx/live'
+import { Panel } from '@/components/explorer/ui'
+import { PageHeader, Stats, WRAP } from '@/components/motion'
 import { formatMs } from '@/lib/format'
+import type { LiveBlock } from '@/lib/qrdx/live'
 import { cn } from '@/lib/utils'
 
 const PAGE_SIZE = 25
 
 export default function BlocksPage() {
-  const { clock } = useChain()
   const stats = useChainStats(64)
+  const { clock } = stats
   const [page, setPage] = useState(1)
   const [paused, setPaused] = useState(false)
   // Freeze the tip used for paging so pages don't shift while browsing history.
@@ -29,14 +31,8 @@ export default function BlocksPage() {
   // The page plus the block below it, so its oldest row has a parent to time against.
   const heights = useMemo(() => (top < 0 ? [] : Array.from({ length: PAGE_SIZE + 1 }, (_, i) => top - i).filter((h) => h >= 0)), [top])
   const history = useHeaders(heights, 1)
-  const historyRows = useMemo<LiveBlock[]>(
-    () => heights.map((h) => ({ height: h, hash: history.get(h)?.hash ?? null, observedAt: null, block: history.get(h) ?? null })),
-    [heights, history],
-  )
-
+  const historyRows = useMemo<LiveBlock[]>(() => heights.map((h) => ({ height: h, hash: history.get(h)?.hash ?? null, observedAt: null, block: history.get(h) ?? null })), [heights, history])
   const rows = page === 1 ? live.blocks : historyRows
-  const shown = rows.slice(0, PAGE_SIZE)
-  const read = shown.filter((r) => r.block).length
 
   const goTo = (next: number) => {
     if (page === 1 && next !== 1) setAnchor(tip)
@@ -44,99 +40,77 @@ export default function BlocksPage() {
   }
 
   return (
-    <div className="mx-auto max-w-7xl space-y-6 px-4 py-8">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Blocks</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Every block on the chain, newest first{clock ? `: one slot every ${formatMs(clock.slotMs)}, ${clock.slotsPerEpoch} slots an epoch` : ''}.
-        </p>
-      </div>
+    <div>
+      <PageHeader
+        eyebrow="Blocks"
+        title={[{ text: 'Every block, as it' }, { text: 'lands', serif: true }]}
+        text={clock ? `A slot opens every ${formatMs(clock.slotMs)}, and one validator fills it with the next block. Drag the tape to go back in time.` : 'Validators take turns making the next block. Drag the tape to go back in time.'}
+      >
+        <ChainTape className="mt-4 h-[120px]" />
+        <TapeKey className="mt-2" />
+      </PageHeader>
 
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-6">
-        <Tile label="Latest block" icon={<Blocks className="h-4 w-4" />} value={tip >= 0 ? `#${tip.toLocaleString()}` : '—'} sub={tip >= 0 ? `${(tip + 1).toLocaleString()} blocks with genesis` : ''} />
-        <Tile label="Current slot" icon={<Clock className="h-4 w-4" />} value={stats.currentSlot != null ? stats.currentSlot.toLocaleString() : '—'} sub={stats.currentEpoch != null ? `epoch ${stats.currentEpoch.toLocaleString()}` : ''} />
-        <Tile label="Block time" icon={<Timer className="h-4 w-4" />} value={formatMs(stats.avg100Ms ?? stats.avgSinceGenesisMs, 1)} sub={stats.avg100Ms != null ? 'mean, last 100 blocks' : 'mean since genesis'} />
-        <Tile label="Median / p95" icon={<Gauge className="h-4 w-4" />} value={stats.p50Ms != null ? `${formatMs(stats.p50Ms)}` : '—'} sub={stats.p95Ms != null ? `p95 ${formatMs(stats.p95Ms)} · ${stats.intervals.length} blocks` : 'from consecutive headers'} />
-        <Tile
-          label="Missed slots"
-          icon={<Database className="h-4 w-4" />}
-          value={stats.missedSinceGenesis != null ? stats.missedSinceGenesis.toLocaleString() : '—'}
-          sub={stats.fillSinceGenesis != null ? `${(stats.fillSinceGenesis * 100).toFixed(2)}% of slots filled` : 'since genesis'}
+      <div className={cn(WRAP, 'space-y-6 py-8')}>
+        <Stats
+          items={[
+            { label: 'Newest', value: tip >= 0 ? `#${tip.toLocaleString('en-US')}` : '…', sub: stats.currentEpoch != null ? `in epoch ${stats.currentEpoch.toLocaleString('en-US')}` : undefined },
+            { label: 'A new block every', value: formatMs(stats.avg100Ms ?? stats.avgSinceGenesisMs), sub: stats.avg100Ms != null ? 'over the last 100 blocks' : 'since the first block' },
+            { label: 'Slots used', value: stats.fillSinceGenesis != null ? `${(stats.fillSinceGenesis * 100).toFixed(2)}%` : '…', sub: stats.missedSinceGenesis != null ? `${stats.missedSinceGenesis.toLocaleString('en-US')} passed without a block, ever` : undefined },
+            { label: 'Final after', value: stats.finalityLagEpochs != null && clock ? formatMs(stats.finalityLagEpochs * clock.slotMs * clock.slotsPerEpoch) : '…', sub: stats.finalizedEpoch != null ? `up to epoch ${stats.finalizedEpoch.toLocaleString('en-US')} can no longer change` : undefined },
+          ]}
         />
-        <Tile
-          label="Finalized epoch"
-          icon={<Layers className="h-4 w-4" />}
-          value={stats.finalizedEpoch != null ? stats.finalizedEpoch.toLocaleString() : '—'}
-          sub={stats.finalityLagEpochs != null ? `${stats.finalityLagEpochs} behind the clock` : ''}
-        />
-      </div>
 
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-        <Panel title="Block times" icon={<Timer className="h-4 w-4" />} bodyClassName="p-4" right={<span className="text-xs text-muted-foreground">slots × slot length, per block</span>}>
-          <BlockTimeChart stats={stats} count={64} height={110} />
-        </Panel>
-        <Panel title="Epoch" icon={<Layers className="h-4 w-4" />} bodyClassName="space-y-3 p-4">
-          {clock ? <EpochProgress clock={clock} /> : <p className="text-sm text-muted-foreground">Reading the chain spec…</p>}
-          <p className="text-xs leading-relaxed text-muted-foreground">
-            A block takes its slot&apos;s time, so the gap between two blocks is a whole number of slots. A gap of more than one slot means a proposer missed its slot; the next proposer in line
-            fills the one after.
-          </p>
-        </Panel>
-      </div>
+        <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
+          <Panel title="Time between blocks" right={stats.recentMissed ? `${stats.recentMissed} missed in the last ${stats.intervals.length}` : undefined} bodyClassName="p-4 sm:p-5">
+            <BlockTimeChart stats={stats} count={60} height={206} />
+          </Panel>
+          <Panel title="Go to a block" bodyClassName="p-4 sm:p-5">
+            <GoTo />
+          </Panel>
+        </div>
 
-      <SearchBar placeholder="Search by block number or block hash" size="md" />
-
-      <Panel
-        title={page === 1 ? (paused ? 'Latest blocks (paused)' : 'Latest blocks') : `Blocks #${Math.max(0, top - PAGE_SIZE + 1).toLocaleString()} – #${top.toLocaleString()}`}
-        icon={<Blocks className="h-4 w-4" />}
-        right={
-          <>
-            {page === 1 && (
+        <Panel
+          title={page === 1 ? (paused ? 'Held still' : 'Latest blocks') : <span className="num">{`Blocks #${top.toLocaleString('en-US')} to #${Math.max(0, top - PAGE_SIZE + 1).toLocaleString('en-US')}`}</span>}
+          right={
+            page === 1 && (
               <button
+                type="button"
                 onClick={() => setPaused((p) => !p)}
-                className={cn('flex h-7 items-center gap-1.5 rounded-md border px-2 text-xs transition-colors hover:bg-accent', paused ? 'border-warn/40 text-warn' : 'text-muted-foreground')}
-                title={paused ? 'Resume the live list' : 'Hold the list still: four blocks arrive every second'}
+                className={cn('press flex h-7 items-center gap-1.5 rounded-full border px-3 text-xs', paused ? 'border-foreground bg-foreground text-background' : 'border-foreground/15 text-foreground hover:border-foreground/40')}
+                title={paused ? 'Follow the chain again' : 'Hold the list still: four blocks arrive every second'}
               >
                 {paused ? <Play className="h-3 w-3" /> : <Pause className="h-3 w-3" />}
-                {paused ? 'Resume' : 'Pause'}
+                {paused ? `Resume${tip > live.head ? `, ${(tip - live.head).toLocaleString('en-US')} new` : ''}` : 'Pause'}
               </button>
-            )}
+            )
+          }
+        >
+          {rows.length === 0 ? <RowsLoading rows={12} /> : <BlocksTable rows={rows} limit={PAGE_SIZE} live={page === 1 && !paused} />}
+          <div className="flex items-center justify-between gap-2 border-t px-3 py-3 sm:px-4">
+            <div className="flex gap-1.5">
+              <PageButton onClick={() => goTo(1)} disabled={page === 1} label="Newest">
+                <ChevronsLeft className="h-4 w-4" />
+              </PageButton>
+              <PageButton onClick={() => goTo(page - 1)} disabled={page === 1} label="Newer">
+                <ChevronLeft className="h-4 w-4" /> <span className="hidden sm:inline">Newer</span>
+              </PageButton>
+            </div>
             <span className="num text-xs text-muted-foreground">
-              {read}/{shown.length} headers read
+              Page {page.toLocaleString('en-US')} of {totalPages.toLocaleString('en-US')}
             </span>
-          </>
-        }
-      >
-        {shown.length === 0 ? <p className="py-12 text-center text-sm text-muted-foreground">Waiting for blocks…</p> : <BlocksTable rows={rows} limit={PAGE_SIZE} live={page === 1 && !paused} />}
-      </Panel>
-
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex gap-2">
-          <PageButton onClick={() => goTo(1)} disabled={page === 1}>
-            <ChevronsLeft className="h-4 w-4" /> Latest
-          </PageButton>
-          <PageButton onClick={() => goTo(page - 1)} disabled={page === 1}>
-            <ChevronLeft className="h-4 w-4" /> Newer
-          </PageButton>
-        </div>
-        <span className="num text-sm text-muted-foreground">
-          Page {page.toLocaleString()} of {totalPages.toLocaleString()}
-        </span>
-        <PageButton onClick={() => goTo(page + 1)} disabled={page >= totalPages}>
-          Older <ChevronRight className="h-4 w-4" />
-        </PageButton>
+            <PageButton onClick={() => goTo(page + 1)} disabled={page >= totalPages} label="Older">
+              <span className="hidden sm:inline">Older</span> <ChevronRight className="h-4 w-4" />
+            </PageButton>
+          </div>
+        </Panel>
       </div>
     </div>
   )
 }
 
-function PageButton({ children, onClick, disabled }: { children: React.ReactNode; onClick: () => void; disabled?: boolean }) {
+function PageButton({ children, onClick, disabled, label }: { children: React.ReactNode; onClick: () => void; disabled?: boolean; label: string }) {
   return (
-    <button
-      onClick={onClick}
-      disabled={disabled}
-      className="flex h-9 items-center gap-1 rounded-md border bg-card px-3 text-sm transition-colors hover:bg-accent disabled:pointer-events-none disabled:opacity-40"
-    >
+    <button type="button" onClick={onClick} disabled={disabled} aria-label={label} title={label} className="press flex h-8 items-center gap-1 rounded-full border border-foreground/15 px-3 text-xs hover:border-foreground/40 disabled:pointer-events-none disabled:opacity-35">
       {children}
     </button>
   )

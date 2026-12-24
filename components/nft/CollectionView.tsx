@@ -2,171 +2,354 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
-import { useRouter, useSearchParams } from 'next/navigation'
-import { ExternalLink, Image as ImageIcon, Layers } from 'lucide-react'
-import { AddressLink, BlockLink, CopyButton } from '@/components/explorer/common'
-import { HistoryTable } from '@/components/explorer/HistoryTable'
-import { Panel, Pill, Row, Tabs, Tile } from '@/components/explorer/ui'
-import { getAddressHistory } from '@/lib/qrdx/indexed'
+import { useSearchParams } from 'next/navigation'
+import { ChevronDown, Search, X } from 'lucide-react'
+import { AddressLink, BlockLink, CopyButton, INK, StarButton } from '@/components/explorer/common'
+import { useAsync } from '@/components/explorer/hooks'
+import { ShareAddress } from '@/components/explorer/Share'
+import { useTab } from '@/components/explorer/useTab'
+import { useTitle } from '@/components/explorer/useTitle'
+import { Meter, Panel, Pill, Row } from '@/components/explorer/ui'
+import { LineTabs, Menu, MenuItem, Nothing, PageHeader, PillButton, Segment, Shimmer, Stats, WRAP } from '@/components/motion'
+import { remember } from '@/lib/kept'
+import { accountId } from '@/lib/qrdx/account-id'
+import { tradeLink } from '@/lib/qrdx/indexed'
+import { getMarketEvents, getNftOps, listingsOf } from '@/lib/qrdx/nft-activity'
 import { getCollectionPage, resolveUri, type Nft, type NftCollection } from '@/lib/qrdx/nfts'
-import { NftImage, useNftMetadata } from './NftMedia'
+import { cn } from '@/lib/utils'
+import { GALLERY } from './AccountNfts'
+import { NftEvents } from './NftEvents'
+import { NftCard, NftImage, Price, traitsOf, useMetadataOf, useNftMetadata, useTraitCounts } from './NftMedia'
 import { NftView } from './NftView'
 
 const PAGE = 60
+type Sort = 'id' | 'price' | 'new'
 
 /**
- * A native NFT collection (its address is also an ERC-721 in the EVM): what it is, its
- * authorities and royalty, its members a page at a time, and its history. ?nft=ID opens one.
+ * A native NFT collection (its address is also an ERC-721 in the EVM): its members with their traits and
+ * prices, who holds them, what happened, and its rules. ?nft=ID opens one.
  */
 export function CollectionView({ collection }: { collection: NftCollection }) {
-  const router = useRouter()
-  const nftParam = useSearchParams().get('nft')
-  const meta = useNftMetadata(collection.uri)
-  const [tab, setTab] = useState<'items' | 'history'>('items')
+  const c = collection
+  const param = useSearchParams().get('nft')
+  const meta = useNftMetadata(c.uri)
+  const [tab, setTab] = useTab<'items' | 'activity' | 'about'>(['items', 'activity', 'about'])
   const [items, setItems] = useState<Nft[] | null>(null)
-  const [shown, setShown] = useState(0)
+  const [read, setRead] = useState(0)
   const [busy, setBusy] = useState(false)
-  const name = meta?.name ?? collection.name
+  const name = meta?.name ?? c.name
 
   const more = async (from: number) => {
     setBusy(true)
-    const page = await getCollectionPage(collection.collection, from + 1, Math.min(PAGE, Math.max(0, collection.minted - from)))
-    setItems((prev) => [...(from ? prev ?? [] : []), ...page])
-    setShown(Math.min(collection.minted, from + PAGE))
+    const page = await getCollectionPage(c.collection, from + 1, Math.min(PAGE, Math.max(0, c.minted - from)))
+    setItems((prev) => [...(from ? (prev ?? []) : []), ...page])
+    setRead(Math.min(c.minted, from + PAGE))
     setBusy(false)
   }
   useEffect(() => {
     void more(0)
-  }, [collection.collection]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [c.collection]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const owners = useMemo(() => new Set((items ?? []).map((i) => i.owner.toLowerCase())).size, [items])
-  const open = (id: string | null) => router.replace(id ? `/address/${collection.collection}?nft=${id}` : `/address/${collection.collection}`, { scroll: false })
+  const market = useAsync(() => getMarketEvents(c.collection).catch(() => []), [c.collection])
+  const ops = useAsync(() => getNftOps(c.mint_authority ?? c.creator, c.collection).catch(() => []), [c.collection])
+  const events = useMemo(() => (market.data && ops.data ? [...market.data, ...ops.data].sort((a, b) => b.height - a.height) : null), [market.data, ops.data])
+  const listings = useMemo(() => listingsOf(market.data ?? [], items ?? []), [market.data, items])
+  const sales = (market.data ?? []).filter((e) => e.kind === 'sale')
+  const floor = [...listings.values()].filter((l) => l.currency === 'QRDX').sort((a, b) => Number(a.price) - Number(b.price))[0]
+
+  const metas = useMetadataOf(items)
+  const traits = useTraitCounts(metas)
+  const [want, setWant] = useState<Record<string, string>>({})
+  const [text, setText] = useState('')
+  const [sort, setSort] = useState<Sort>('id')
+  const [forSale, setForSale] = useState(false)
+  const shown = useMemo(() => {
+    const q = text.trim().toLowerCase().replace(/^#/, '')
+    const list = (items ?? []).filter((n) => {
+      if (forSale && !listings.has(n.token_id)) return false
+      const m = metas.get(n.token_id)
+      if (q && n.token_id !== q && !`${n.name} ${m?.name ?? ''}`.toLowerCase().includes(q)) return false
+      const mine = traitsOf(m)
+      return Object.entries(want).every(([type, value]) => mine.some((t) => t.type === type && t.value === value))
+    })
+    const price = (n: Nft) => Number(listings.get(n.token_id)?.price ?? Infinity)
+    if (sort === 'price') list.sort((a, b) => price(a) - price(b) || Number(a.token_id) - Number(b.token_id))
+    if (sort === 'new') list.sort((a, b) => b.minted_height - a.minted_height || Number(b.token_id) - Number(a.token_id))
+    return list
+  }, [items, metas, want, text, sort, forSale, listings])
+
+  const holders = useMemo(() => {
+    const m = new Map<string, { owner: string; n: number }>()
+    for (const i of items ?? []) {
+      const k = accountId(i.owner)
+      m.set(k, { owner: i.owner, n: (m.get(k)?.n ?? 0) + 1 })
+    }
+    return [...m.values()].sort((a, b) => b.n - a.n)
+  }, [items])
+
+  const single = param && /^\d+$/.test(param) ? param : null
+  useTitle(single ? null : name)
+  useEffect(() => remember({ kind: 'address', id: c.collection, label: name }), [c.collection, name])
+  if (single) return <NftView collection={c} tokenId={single} items={items} metas={metas} traits={traits} events={events} listing={listings.get(single)} />
+
   const site = resolveUri(meta?.external_url)
-
-  if (nftParam && /^\d+$/.test(nftParam)) return <NftView collection={collection} tokenId={nftParam} onBack={() => open(null)} />
+  const all = read >= c.minted
+  const trade = tradeLink(`/nfts/${c.collection}`)
+  const filtered = forSale || !!text || Object.keys(want).length > 0
 
   return (
-    <div className="space-y-6">
-      <section className="hero-glow -mx-4 border-b px-4 pb-6 pt-2">
-        <div className="flex flex-wrap items-center gap-4">
-          <div className="w-16 shrink-0">
-            <NftImage uri={collection.uri} name={collection.name} />
-          </div>
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">{name}</h1>
-              <Pill tone="primary">NFT collection</Pill>
-              <Pill>{collection.symbol}</Pill>
-              {collection.non_transferable && <Pill tone="warn">Soulbound</Pill>}
-            </div>
-            <div className="mt-1 flex items-center gap-1.5 font-mono text-xs text-muted-foreground">
-              {collection.collection} <CopyButton value={collection.collection} />
-            </div>
-            {meta?.description && <p className="mt-2 max-w-3xl whitespace-pre-line text-sm text-muted-foreground">{meta.description}</p>}
-          </div>
-        </div>
-      </section>
-
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <Tile label="Items" icon={<ImageIcon className="h-4 w-4" />} value={collection.supply.toLocaleString()} sub={collection.max_supply ? `of at most ${collection.max_supply.toLocaleString()}` : collection.mint_authority ? 'no supply cap' : 'supply fixed'} />
-        <Tile label="Minted" icon={<Layers className="h-4 w-4" />} value={collection.minted.toLocaleString()} sub={`${collection.burned.toLocaleString()} burned`} />
-        <Tile label="Owners" value={items ? owners.toLocaleString() : '—'} sub={shown < collection.minted ? `of the first ${shown.toLocaleString()}` : 'holding its NFTs'} />
-        <Tile label="Royalty" value={collection.royalty_bps ? `${(collection.royalty_bps / 100).toFixed(2)} %` : 'None'} sub="ERC-2981, for marketplaces" />
-      </div>
-
-      <Panel title="Collection">
-        <Row k="Creator">
-          <AddressLink address={collection.creator} />
-        </Row>
-        <Row k="Created">
-          <BlockLink height={collection.created_height} />
-        </Row>
-        <Row k="Mint authority">{collection.mint_authority ? <AddressLink address={collection.mint_authority} /> : 'None: no more can be minted'}</Row>
-        <Row k="Update authority">{collection.update_authority ? <AddressLink address={collection.update_authority} /> : 'None: metadata is frozen'}</Row>
-        {collection.royalty_bps > 0 && (
-          <Row k="Royalty recipient">
-            <AddressLink address={collection.royalty_recipient} />
-          </Row>
-        )}
-        <Row k="Metadata" wrap>
-          {collection.uri ? (
-            <a href={resolveUri(collection.uri) ?? '#'} target="_blank" rel="noreferrer noopener" className="text-primary hover:underline">
-              {collection.uri}
-            </a>
-          ) : (
-            '—'
-          )}
-        </Row>
-        {site && (
-          <Row k="Website">
-            <a href={site} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 text-primary hover:underline">
-              {site} <ExternalLink className="h-3 w-3" />
-            </a>
-          </Row>
-        )}
-        <Row k="In the EVM">ERC-721 at this address (ownerOf, tokenURI, transferFrom, royaltyInfo)</Row>
-      </Panel>
-
-      <Panel>
-        <Tabs
-          className="px-2"
-          tabs={[
-            { id: 'items' as const, label: `NFTs (${collection.supply.toLocaleString()})` },
-            { id: 'history' as const, label: 'Transactions' },
-          ]}
-          value={tab}
-          onChange={setTab}
-        />
-        {tab === 'items' ? (
-          <div className="p-4">
-            {!items ? (
-              <p className="py-10 text-center text-sm text-muted-foreground">Loading NFTs…</p>
-            ) : items.length === 0 ? (
-              <p className="py-10 text-center text-sm text-muted-foreground">{collection.minted ? 'Every NFT read so far has been burned.' : 'Nothing minted yet.'}</p>
-            ) : (
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-6">
-                {items.map((n) => (
-                  <NftCard key={n.token_id} nft={n} fallbackName={collection.name} onOpen={() => open(n.token_id)} />
-                ))}
-              </div>
-            )}
-            {shown < collection.minted && (
-              <button onClick={() => void more(shown)} disabled={busy} className="mt-4 w-full rounded-md border py-2 text-sm hover:bg-accent disabled:opacity-50">
-                {busy ? 'Loading…' : `Load more (${(collection.minted - shown).toLocaleString()} left)`}
-              </button>
-            )}
-            <p className="mt-3 text-[11px] text-muted-foreground">
-              NFTs are read by token id, 1 up to the number minted. Ids a minter chose itself are reachable by URL: /address/{collection.collection.slice(0, 10)}…?nft=ID.
+    <>
+      <PageHeader
+        back={{ href: '/nfts', label: 'NFTs' }}
+        badge={<NftImage uri={c.uri} name={c.name} className="h-14 w-14 rounded-xl border" />}
+        title={[{ text: name }]}
+        under={
+          <div className="space-y-3">
+            <p className="flex items-start gap-1.5 font-mono text-xs leading-relaxed text-muted-foreground">
+              <span className="break-all">{c.collection}</span>
+              <CopyButton value={c.collection} label="Copy address" />
+            </p>
+            <p className="flex flex-wrap gap-1.5">
+              <Pill tone="primary">{c.symbol}</Pill>
+              <Pill>NFT collection</Pill>
+              {c.non_transferable && (
+                <Pill tone="warn" title="Its NFTs stay with whoever they were minted to">
+                  Cannot be moved
+                </Pill>
+              )}
+              {c.max_supply == null && c.mint_authority && <Pill>No limit on supply</Pill>}
             </p>
           </div>
-        ) : (
-          <HistoryTable load={(q) => getAddressHistory(collection.collection, q)} address={collection.collection} />
-        )}
-      </Panel>
-    </div>
-  )
-}
+        }
+        text={meta?.description}
+        actions={
+          <>
+            <StarButton kind="address" id={c.collection} label={name} />
+            <ShareAddress address={c.collection} title={name} />
+            {trade && !c.non_transferable && (
+              <PillButton arrow className="h-9 text-[13px]" onClick={() => window.open(trade, '_blank', 'noopener')}>
+                Buy or sell
+              </PillButton>
+            )}
+          </>
+        }
+      >
+        <Stats
+          items={[
+            { label: 'NFTs', value: c.supply.toLocaleString('en-US'), sub: c.max_supply ? `of ${c.max_supply.toLocaleString('en-US')} at most` : c.burned ? `${c.burned.toLocaleString('en-US')} burned` : c.mint_authority ? 'more can be minted' : 'no more can be minted' },
+            { label: 'Holders', value: items ? holders.length.toLocaleString('en-US') : <Shimmer className="h-7 w-14" />, sub: items && !all ? `of the first ${read.toLocaleString('en-US')}` : 'accounts' },
+            { label: 'Cheapest', value: market.data && items ? floor ? <Price listing={floor} /> : '—' : <Shimmer className="h-7 w-24" />, sub: listings.size ? `${listings.size} for sale` : 'none for sale' },
+            { label: 'Sold', value: market.data ? sales.length.toLocaleString('en-US') : <Shimmer className="h-7 w-12" />, sub: c.royalty_bps ? `${(c.royalty_bps / 100).toFixed(2).replace(/\.?0+$/, '')}% of each sale to its creator` : 'no royalty' },
+          ]}
+        />
+      </PageHeader>
 
-export function NftCard({ nft, fallbackName, onOpen, href }: { nft: Nft; fallbackName: string; onOpen?: () => void; href?: string }) {
-  const meta = useNftMetadata(nft.uri)
-  const name = nft.name || meta?.name || `${fallbackName} #${nft.token_id}`
-  const body = (
-    <>
-      <NftImage uri={nft.uri} name={name} className="rounded-b-none" />
-      <div className="p-2">
-        <div className="truncate text-sm font-medium">{name}</div>
-        <div className="truncate font-mono text-[11px] text-muted-foreground">#{nft.token_id}</div>
+      <div className={cn(WRAP, 'pb-20')}>
+        <div className="frost sticky top-14 z-20 -mx-4 border-b px-3 sm:-mx-8 sm:px-7">
+          <LineTabs
+            tabs={[
+              { id: 'items', label: 'NFTs', count: c.supply },
+              { id: 'activity', label: 'What happened', count: events?.length || undefined },
+              { id: 'about', label: 'Holders and rules' },
+            ]}
+            value={tab}
+            onChange={setTab}
+            label="Parts of this collection"
+            className="h-12"
+          />
+        </div>
+
+        {tab === 'items' && (
+          <div className="rise-in mt-6">
+            <div className="mb-5 flex flex-wrap items-center gap-2">
+              <label className="field flex h-9 w-full items-center gap-2 rounded-full px-3.5 sm:w-52">
+                <Search className="h-3.5 w-3.5 text-muted-foreground" />
+                <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Name or number" aria-label="Find an NFT by name or number" className="w-full bg-transparent text-[13px] outline-none placeholder:text-muted-foreground" />
+              </label>
+              {[...traits.entries()]
+                .filter(([, v]) => v.size > 1)
+                .slice(0, 6)
+                .map(([type, values]) => (
+                  <Menu
+                    key={type}
+                    label={type}
+                    className="w-56"
+                    trigger={
+                      <button type="button" className={cn('press inline-flex h-9 items-center gap-1.5 rounded-full border px-3.5 text-[13px]', want[type] ? 'border-foreground bg-foreground text-background' : 'border-foreground/15 hover:border-foreground/40')}>
+                        {want[type] ?? type} <ChevronDown className="h-3.5 w-3.5 opacity-60" />
+                      </button>
+                    }
+                  >
+                    {(close) => (
+                      <>
+                        {want[type] && (
+                          <MenuItem
+                            icon={<X />}
+                            onClick={() => {
+                              setWant(({ [type]: _, ...rest }) => rest)
+                              close()
+                            }}
+                          >
+                            Any {type.toLowerCase()}
+                          </MenuItem>
+                        )}
+                        {[...values.entries()]
+                          .sort((a, b) => a[1] - b[1])
+                          .map(([v, n]) => (
+                            <MenuItem
+                              key={v}
+                              hint={n}
+                              active={want[type] === v}
+                              onClick={() => {
+                                setWant((w) => ({ ...w, [type]: v }))
+                                close()
+                              }}
+                            >
+                              {v}
+                            </MenuItem>
+                          ))}
+                      </>
+                    )}
+                  </Menu>
+                ))}
+              {listings.size > 0 && (
+                <button type="button" aria-pressed={forSale} onClick={() => setForSale((f) => !f)} className={cn('press h-9 rounded-full border px-3.5 text-[13px]', forSale ? 'border-foreground bg-foreground text-background' : 'border-foreground/15 hover:border-foreground/40')}>
+                  For sale <span className="num opacity-60">{listings.size}</span>
+                </button>
+              )}
+              <div className="ml-auto">
+                <Segment<Sort>
+                  options={[
+                    { value: 'id' as Sort, label: 'By number' },
+                    { value: 'new' as Sort, label: 'Newest' },
+                    ...(listings.size ? [{ value: 'price' as Sort, label: 'Cheapest' }] : []),
+                  ]}
+                  value={sort}
+                  onChange={setSort}
+                  label="Order"
+                />
+              </div>
+            </div>
+            {!items ? (
+              <div className={GALLERY}>
+                {Array.from({ length: Math.min(10, c.supply || 5) }, (_, i) => (
+                  <Shimmer key={i} className="aspect-[4/5] w-full rounded-xl" />
+                ))}
+              </div>
+            ) : shown.length ? (
+              <div className={GALLERY}>
+                {shown.map((n) => (
+                  <NftCard key={n.token_id} nft={n} collectionName={c.name} listing={listings.get(n.token_id)} />
+                ))}
+              </div>
+            ) : (
+              <Panel>
+                <Nothing
+                  title={filtered ? 'None like that' : c.minted ? 'All of them were burned' : 'None minted yet'}
+                  action={
+                    filtered ? (
+                      <PillButton
+                        variant="outline"
+                        className="h-9 text-[13px]"
+                        onClick={() => {
+                          setText('')
+                          setWant({})
+                          setForSale(false)
+                        }}
+                      >
+                        Show them all
+                      </PillButton>
+                    ) : undefined
+                  }
+                >
+                  {filtered && !all ? `Among the first ${read.toLocaleString('en-US')} read so far.` : undefined}
+                </Nothing>
+              </Panel>
+            )}
+            {items && !all && (
+              <div className="mt-6 flex justify-center">
+                <PillButton variant="outline" onClick={() => void more(read)} disabled={busy} className="h-9 text-[13px]">
+                  {busy ? 'Reading…' : `Show more (${(c.minted - read).toLocaleString('en-US')} left)`}
+                </PillButton>
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === 'activity' && (
+          <div className="rise-in mt-6">
+            <Panel>
+              <NftEvents events={events} subject={(e) => <NftName collection={c} id={e.tokenId} name={metas.get(e.tokenId)?.name} />} />
+            </Panel>
+            <p className="mt-3 text-xs leading-relaxed text-muted-foreground">Mints by its creator, and listings and sales on the QRDX NFT market. The node does not file other transfers under a collection, so an NFT someone sent directly shows on their account, not here.</p>
+          </div>
+        )}
+
+        {tab === 'about' && (
+          <div className="rise-in mt-6 grid items-start gap-6 lg:grid-cols-2">
+            <Panel title="Who holds them" right={!all && items ? `the first ${read.toLocaleString('en-US')} read` : undefined}>
+              {!items ? (
+                <Shimmer className="m-5 h-24" />
+              ) : (
+                holders.slice(0, 12).map((h) => (
+                  <div key={h.owner} className="border-b border-foreground/[0.07] px-4 py-3 text-[13px] last:border-b-0 sm:px-5">
+                    <div className="flex items-center justify-between gap-3">
+                      <AddressLink address={h.owner} avatar />
+                      <span className="num text-muted-foreground">
+                        {h.n} · {((h.n / items.length) * 100).toFixed(0)}%
+                      </span>
+                    </div>
+                    <Meter value={h.n / items.length} className="mt-2.5" />
+                  </div>
+                ))
+              )}
+            </Panel>
+            <Panel title="Rules">
+              <Row k="Made by">
+                <AddressLink address={c.creator} />
+              </Row>
+              <Row k="In block">
+                <BlockLink height={c.created_height} />
+              </Row>
+              <Row k="Can mint more" hint="The one account that may add NFTs to this collection.">
+                {c.mint_authority ? <AddressLink address={c.mint_authority} /> : 'No one'}
+              </Row>
+              <Row k="Can change what they show" hint="Whoever may point an NFT at another picture or text.">
+                {c.update_authority ? <AddressLink address={c.update_authority} /> : 'No one'}
+              </Row>
+              {c.royalty_bps > 0 && (
+                <Row k="Royalty goes to">
+                  <AddressLink address={c.royalty_recipient} />
+                </Row>
+              )}
+              {site && (
+                <Row k="Website">
+                  <a href={site} target="_blank" rel="noreferrer noopener nofollow" className={INK}>
+                    {site.replace(/^https?:\/\//, '')}
+                  </a>
+                </Row>
+              )}
+              {c.uri && !c.uri.startsWith('data:') && (
+                <Row k="Metadata" wrap>
+                  <a href={resolveUri(c.uri) ?? '#'} target="_blank" rel="noreferrer noopener nofollow" className={INK}>
+                    {c.uri}
+                  </a>
+                </Row>
+              )}
+              {c.uri.startsWith('data:') && <Row k="Metadata">Kept on the chain itself</Row>}
+              <Row k="For contracts">An ERC-721 at this same address</Row>
+            </Panel>
+          </div>
+        )}
       </div>
     </>
   )
-  const cls = 'block overflow-hidden rounded-lg border bg-card text-left transition-colors hover:border-primary/50'
-  return href ? (
-    <Link href={href} className={cls}>
-      {body}
+}
+
+function NftName({ collection, id, name }: { collection: NftCollection; id: string; name?: string }) {
+  return (
+    <Link href={`/address/${collection.collection}?nft=${id}`} className={cn(INK, 'font-medium')}>
+      {name ?? `${collection.name} #${id}`}
     </Link>
-  ) : (
-    <button type="button" onClick={onOpen} className={cls}>
-      {body}
-    </button>
   )
 }

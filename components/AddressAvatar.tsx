@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import Image from 'next/image'
 import { generateIdenticon } from '@/lib/identicon'
+import { accountId } from '@/lib/qrdx/account-id'
 
 interface AddressAvatarProps {
   address: string
@@ -26,7 +27,7 @@ export default function AddressAvatar({
 
   useEffect(() => {
     if (mounted && !imageUrl) {
-      const url = generateIdenticon(address, size)
+      const url = generateIdenticon(accountId(address), size)
       if (url) {
         setIdenticonUrl(url)
       }

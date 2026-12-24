@@ -1,521 +1,292 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import Link from 'next/link'
-import { Activity, BarChart3, Coins, Gauge, Layers, ShieldCheck, Wallet } from 'lucide-react'
-import ShareAddressDialog from '@/components/ShareAddressDialog'
-import { Bars, type Bar } from '@/components/charts/Bars'
-import { CopyButton } from '@/components/explorer/common'
-import { useTokenMap, useUsdPrices, usdOf } from '@/components/explorer/data'
-import { HistoryTable } from '@/components/explorer/HistoryTable'
-import { Panel, Pill, Row, Tabs, Tile, fmtCompact, fmtNum, fmtUsd, toneOf } from '@/components/explorer/ui'
-import { getAddress, type AddressSummary } from '@/lib/qrdx'
-import {
-  assetSymbol,
-  getAddressHistory,
-  getLpPositions,
-  getPerpAccount,
-  getSpotOrders,
-  getTokenBalance,
-  tradeLink,
-  type IndexedTx,
-  type LpPosition,
-  type PerpAccount,
-  type SpotOrder,
-} from '@/lib/qrdx/indexed'
-import { getKnownAddress } from '@/lib/known-addresses'
-import { ClaimedPill, ProfileAvatar, ProfileLinks, TokenAvatar, VerifiedMark } from '@/components/profile/ProfileBits'
+import { useEffect, useState } from 'react'
 import { ProfileButton } from '@/components/profile/ProfileButton'
-import { useProfile } from '@/lib/profiles/client'
-import { cn } from '@/lib/utils'
-import { AccountNfts } from '@/components/nft/AccountNfts'
-import { getAuthority, namesOf, primaryName, type Authority } from '@/lib/qrdx/qns'
+import { ClaimedPill, ProfileAvatar, ProfileLinks } from '@/components/profile/ProfileBits'
 import { ContractPanel } from '@/components/contract/ContractPanel'
-import { canSign, getControlled, protocolKind, type Controlled } from '@/lib/qrdx/accounts'
-import { ControlsPanel, RolePanel, roleTitle, useRoleData } from './AccountRole'
-
-const short = (a: string) => `${a.slice(0, 8)}…${a.slice(-6)}`
+import { AddressLink, CopyButton, ErrorState, StarButton, TimeAgo } from '@/components/explorer/common'
+import { HistoryTable } from '@/components/explorer/HistoryTable'
+import { ShareAddress } from '@/components/explorer/Share'
+import { TxRows } from '@/components/explorer/TxRows'
+import { useTab } from '@/components/explorer/useTab'
+import { useTitle } from '@/components/explorer/useTitle'
+import { Panel, Pill, Row, fmtCompact, fmtNum, fmtUsd } from '@/components/explorer/ui'
+import { LineTabs, Nothing, PageHeader, Shimmer, Stats, WRAP } from '@/components/motion'
+import { AccountNfts } from '@/components/nft/AccountNfts'
+import { formatAddress, formatDateTime } from '@/lib/format'
+import { remember, usePrivateName } from '@/lib/kept'
+import { getKnownAddress } from '@/lib/known-addresses'
+import { useProfile } from '@/lib/profiles/client'
+import { accountId } from '@/lib/qrdx/account-id'
+import { canSign } from '@/lib/qrdx/accounts'
+import { assetSymbol, isOracleVote } from '@/lib/qrdx/indexed'
+import { cn } from '@/lib/utils'
+import { ACTIVITY_LEGEND, AccountActivity, AccountHabits, Legend } from './AccountActivity'
+import { AccountHoldings } from './AccountHoldings'
+import { AccountTrading } from './AccountTrading'
+import { ControlsPanel, RolePanel, actsForOthers, roleTitle } from './AccountRole'
+import { PrivateName } from './PrivateName'
+import { useAccount } from './useAccount'
 
 const FORMAT: Record<string, string> = {
-  pq: 'Post-quantum (ML-DSA-65)',
-  multisig: 'Multisig (ML-DSA-65)',
-  evm: 'EVM account',
-  protocol: 'Protocol account · no key',
-  legacy: 'Legacy UTXO',
+  pq: 'Post-quantum key',
+  multisig: 'Multisig',
+  evm: 'EVM address',
+  protocol: 'No key',
+  legacy: 'Legacy address',
 }
 
-async function mapLimit<T, R>(items: T[], n: number, fn: (t: T) => Promise<R>): Promise<R[]> {
-  const out: R[] = new Array(items.length)
-  let i = 0
-  await Promise.all(
-    Array.from({ length: Math.min(n, items.length) }, async () => {
-      while (i < items.length) {
-        const k = i++
-        out[k] = await fn(items[k])
-      }
-    })
-  )
-  return out
-}
+const TABS = ['overview', 'transactions', 'nfts', 'trading', 'contract'] as const
+type Tab = (typeof TABS)[number]
 
-type Tab = 'history' | 'tokens' | 'nfts' | 'trading' | 'validator' | 'contract'
-
+/** An account of any kind: a key's, a multisig's, a contract's, or one the protocol keeps for itself. */
 export function AccountView({ address }: { address: string }) {
   const known = getKnownAddress(address)
   const profile = useProfile('account', address)
-  const tokens = useTokenMap()
-  const [summary, setSummary] = useState<AddressSummary | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [balances, setBalances] = useState<{ token: string; balance: string }[] | null>(null)
-  const [recent, setRecent] = useState<IndexedTx[] | null>(null)
-  const [perp, setPerp] = useState<PerpAccount | null>(null)
-  const [orders, setOrders] = useState<SpotOrder[]>([])
-  const [lp, setLp] = useState<LpPosition[]>([])
-  const [tab, setTab] = useState<Tab>('history')
-  const [nftCount, setNftCount] = useState<number | null>(null)
-  // QNS and account control: null on a node that predates them.
-  const [primary, setPrimary] = useState<string | null>(null)
-  const [names, setNames] = useState<string[] | null>(null)
-  const [authority, setAuthority] = useState<Authority | null>(null)
-  const [controlled, setControlled] = useState<Controlled | null>(null)
-  // Sub-accounts, vaults, pools, escrows: what the protocol account belongs to (lib/qrdx/accounts.ts).
-  const kind = protocolKind(address)
-  const role = useRoleData(address, kind, authority)
+  const mine = usePrivateName(address)
+  const a = useAccount(address)
+  const [tab, setTab] = useTab<Tab>(TABS)
+  const [start, setStart] = useState<{ cursor: string; label: string } | null>(null)
+  const { summary, history, kind, authority, role } = a
 
-  useEffect(() => {
-    getAddress(address).then(setSummary, (e) => setError(e instanceof Error ? e.message : 'Could not load the address'))
-    // Up to 500 recent entries for the activity chart and first/last seen.
-    getAddressHistory(address, { limit: 500 })
-      .then((p) => setRecent(p.transactions))
-      .catch(() => setRecent([]))
-    getPerpAccount(address).then(setPerp)
-    getSpotOrders(address).then(setOrders)
-    getLpPositions(address).then(setLp)
-    primaryName(address).then(setPrimary)
-    namesOf(address).then(setNames)
-    getAuthority(address).then(setAuthority)
-    getControlled(address).then(setControlled)
-  }, [address])
-
-  useEffect(() => {
-    if (!tokens.size) return
-    const list = [...tokens.keys()]
-    mapLimit(list, 6, async (t) => ({ token: t, balance: await getTokenBalance(t, address).catch(() => '0') })).then((r) =>
-      setBalances(r.filter((b) => Number(b.balance) > 0))
-    )
-  }, [tokens, address])
-
-  const prices = useUsdPrices(['QRDX', ...(balances ?? []).map((b) => b.token)])
-  const qrdxUsd = usdOf(prices, 'QRDX')
-  const holdings = useMemo(() => {
-    const rows = [
-      ...(summary && Number(summary.balance) > 0 ? [{ asset: 'QRDX', balance: summary.balance }] : []),
-      ...(balances ?? []).map((b) => ({ asset: b.token, balance: b.balance })),
-    ].map((h) => {
-      const p = usdOf(prices, h.asset)
-      return { ...h, usd: p ? Number(h.balance) * Number(p.price) : null, change: p?.change24h ?? null }
-    })
-    return rows.sort((a, b) => (b.usd ?? -1) - (a.usd ?? -1))
-  }, [summary, balances, prices])
-  const totalUsd = holdings.reduce((s, h) => s + (h.usd ?? 0), 0)
-  const perpEquityUsd = perp && qrdxUsd && perp.collateral_token.toUpperCase() === 'QRDX' ? Number(perp.equity) * Number(qrdxUsd.price) : null
-
-  // A sub-account's transfers with its master are filed under the master (useRoleData): count them here too.
-  const transfers = role.transfers
-  const history = useMemo(
-    () => (transfers?.length ? [...(recent ?? []), ...transfers].sort((a, b) => b.block_height - a.block_height || b.position - a.position) : recent),
-    [recent, transfers]
-  )
-
-  const activity = useMemo<Bar[]>(() => {
-    const days = 30
-    const now = Math.floor(Date.now() / 1000 / 86400)
-    const buckets = Array.from({ length: days }, (_, i) => ({ day: now - days + 1 + i, ex: 0, tr: 0, evm: 0 }))
-    for (const t of history ?? []) {
-      if (t.op === 'ORACLE_VOTE') continue
-      const b = buckets.find((x) => x.day === Math.floor(t.timestamp / 86400))
-      if (!b) continue
-      if (t.kind === 'exchange') b.ex++
-      else if (t.kind === 'evm') b.evm++
-      else b.tr++
-    }
-    return buckets.map((b) => ({
-      key: b.day,
-      values: [
-        { value: b.tr, className: 'fill-[hsl(var(--chart-3))]', label: 'Transfers' },
-        { value: b.evm, className: 'fill-[hsl(var(--chart-2))]', label: 'EVM' },
-        { value: b.ex, className: 'fill-[hsl(var(--chart-1))]', label: 'Exchange' },
-      ],
-      tooltip: `${new Date(b.day * 86400000).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}: ${b.ex} exchange · ${b.tr} transfers · ${b.evm} EVM`,
-    }))
-  }, [history])
-
-  const load = useCallback(
-    async (q: { limit: number; cursor: string | null; kinds: string | null }) => {
-      const page = await getAddressHistory(address, q)
-      // The first page also shows a sub-account's transfers with its master (newest first).
-      if (q.cursor || !transfers?.length || (q.kinds && !q.kinds.split(',').includes('exchange'))) return page
-      const merged = [...page.transactions, ...transfers].sort((a, b) => b.block_height - a.block_height || b.position - a.position)
-      return { ...page, transactions: merged }
-    },
-    [address, transfers]
-  )
-
-  if (error && !summary) return <p className="py-16 text-center text-sm text-ask">{error}</p>
   const validator = summary?.validator
-  const nonVote = (history ?? []).filter((t) => t.op !== 'ORACLE_VOTE')
-  const first = nonVote[nonVote.length - 1]
-  const last = nonVote[0]
-  const positions = Object.entries(perp?.positions ?? {}).filter(([, p]) => Number(p.size) !== 0)
-  // Curated names win over what an owner says about themselves.
-  const claimed = known ? null : profile?.profile ?? null
-  const title =
-    known?.name ??
-    claimed?.name ??
-    (kind
-      ? roleTitle(kind, role, (a) => assetSymbol(a, tokens))
-      : authority?.multisig
-        ? 'Multisig'
-        : validator
-          ? 'Validator'
-          : summary?.isContract
-            ? 'Contract'
-            : 'Account')
-  const formatLabel =
-    kind?.tag === 'SUBA' ? 'Sub-account · signed for by its master' : kind?.tag === 'UVLT' ? (role.vault?.managed ? 'Liquidity vault · quoted by the protocol' : 'Vault · traded by its leader') : summary?.format ? FORMAT[summary.format] : null
+  // Curated names win over what an owner says about themselves; the reader's own name wins over both.
+  const claimed = known ? null : (profile?.profile ?? null)
+  const what = kind ? roleTitle(kind, role, (x) => assetSymbol(x, a.tokens)) : authority?.multisig ? 'Multisig' : validator ? 'Validator' : summary?.isContract ? 'Contract' : 'Account'
+  const title = mine ?? known?.name ?? a.primary ?? claimed?.name ?? what
+  useTitle(`${title} ${formatAddress(address, 8, 6)}`)
+  useEffect(() => remember({ kind: 'address', id: address, label: title === 'Account' ? undefined : title }), [address, title])
+
+  if (a.error && !summary)
+    return (
+      <div className={cn(WRAP, 'py-10')}>
+        <ErrorState title="The account could not be read" error={a.error} onRetry={() => window.location.reload()} />
+      </div>
+    )
+
+  const total = a.holdings.reduce((s, h) => s + (h.usd ?? 0), 0)
+  const people = (history ?? []).filter((t) => !isOracleVote(t) && t.kind !== 'genesis')
+  const last = people[0]
+  const first = a.complete ? history?.[history.length - 1] : undefined
+  const counted = history?.length ?? 0
+  const perpEquity = Number(a.perp?.equity ?? 0)
+  const inContracts = accountId(address)
+  const tabs = [
+    { id: 'overview' as Tab, label: 'Overview' },
+    { id: 'transactions' as Tab, label: 'Transactions' },
+    ...(summary?.isContract ? [{ id: 'contract' as Tab, label: 'Contract' }] : []),
+    { id: 'nfts' as Tab, label: 'NFTs', count: a.nfts?.length || undefined },
+    { id: 'trading' as Tab, label: 'Trading', count: (a.orders?.length ?? 0) + (a.lp?.length ?? 0) + a.positions.length || undefined },
+  ]
+  const shown = tabs.some((t) => t.id === tab) ? tab : 'overview'
+  const hasRole = !!kind || !!authority?.multisig
+  const runs = actsForOthers(a.controlled, authority)
 
   return (
-    <div className="space-y-6">
-      <section className="hero-glow -mx-4 border-b px-4 pb-6 pt-2">
-        <div className="flex flex-wrap items-center gap-4">
-          <ProfileAvatar address={address} profile={known ? null : profile} size={56} fallbackImage={known?.image} />
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">{title}</h1>
-              {claimed && <ClaimedPill kind="account" />}
-              {primary && (
-                <span title="Its primary QNS name: set by the account, and shown only while the name points back here">
-                  <Pill tone="primary">{primary}</Pill>
-                </span>
+    <>
+      <PageHeader
+        back={{ href: '/addresses', label: 'Accounts' }}
+        badge={<ProfileAvatar address={address} profile={known ? null : profile} size={48} fallbackImage={known?.image} />}
+        title={[{ text: title, serif: !!mine }]}
+        under={
+          <div className="space-y-3">
+            <p className="flex min-w-0 items-start gap-1.5 font-mono text-xs leading-relaxed text-muted-foreground">
+              <span className="min-w-0 break-all">{address}</span>
+              <CopyButton value={address} label="Copy address" />
+            </p>
+            <p className="flex flex-wrap items-center gap-1.5">
+              {title !== what && <Pill tone="primary">{what}</Pill>}
+              {a.primary && a.primary !== title && (
+                <Pill tone="primary" title="Its QNS name: set by the account, and shown only while the name points back here">
+                  {a.primary}
+                </Pill>
               )}
-              {formatLabel && <Pill>{formatLabel}</Pill>}
-              {validator && <Pill tone={validator.status === 'active' ? 'bid' : 'warn'}>{validator.status} validator</Pill>}
-              {summary?.isContract && <Pill tone="primary">Contract</Pill>}
-            </div>
-            <div className="mt-1 flex items-center gap-1.5 break-all font-mono text-xs text-muted-foreground">
-              {address}
-              <CopyButton value={address} />
-            </div>
+              {claimed && <ClaimedPill kind="account" />}
+              {summary?.format && FORMAT[summary.format] && !(summary.format === 'multisig' && what === 'Multisig') && (
+                <Pill title={summary.format === 'pq' ? 'It signs with ML-DSA-65, which a quantum computer cannot forge' : summary.format === 'protocol' ? 'No key can sign for it: the protocol moves what it holds, by its own rules' : undefined}>{FORMAT[summary.format]}</Pill>
+              )}
+              {validator && <Pill tone={validator.status === 'active' ? 'bid' : 'warn'}>{validator.status === 'active' ? 'Validating' : validator.status}</Pill>}
+              {summary?.isContract && what !== 'Contract' && <Pill>Contract</Pill>}
+            </p>
           </div>
-          <div className="ml-auto flex items-center gap-2">
+        }
+        text={
+          known?.description || claimed?.description || claimed?.website || claimed?.x || claimed?.telegram || claimed?.github || claimed?.discord ? (
+            <span className="block space-y-3">
+              {(known?.description ?? claimed?.description) && <span className="block whitespace-pre-line break-words">{known?.description ?? claimed?.description}</span>}
+              {claimed && <ProfileLinks profile={claimed} />}
+            </span>
+          ) : undefined
+        }
+        actions={
+          <>
+            <StarButton kind="address" id={address} label={title === 'Account' ? undefined : title} />
+            <PrivateName address={address} />
             {/* A profile is signed by the address itself: protocol accounts have no key. */}
             {canSign(address) && <ProfileButton kind="account" subject={address} signer={address} label="this address" profile={known ? null : profile} />}
-            <ShareAddressDialog address={address} />
-          </div>
-        </div>
-        {claimed && (claimed.description || claimed.website || claimed.x || claimed.telegram || claimed.github || claimed.discord) && (
-          <div className="mt-4 max-w-3xl space-y-2.5">
-            {claimed.description && <p className="whitespace-pre-line break-words text-sm leading-relaxed text-muted-foreground">{claimed.description}</p>}
-            <ProfileLinks profile={claimed} />
-          </div>
-        )}
-        <div className="mt-6 grid grid-cols-2 gap-3 md:grid-cols-4">
-          <Tile
-            label="QRDX balance"
-            icon={<Wallet className="h-4 w-4" />}
-            value={summary ? `${fmtNum(summary.balance, 4)} QRDX` : '—'}
-            sub={qrdxUsd && summary ? fmtUsd(Number(summary.balance) * Number(qrdxUsd.price)) : 'No USD price'}
-          />
-          <Tile
-            label="Holdings"
-            icon={<Coins className="h-4 w-4" />}
-            value={totalUsd > 0 ? fmtUsd(totalUsd) : `${holdings.length} asset${holdings.length === 1 ? '' : 's'}`}
-            sub={`${holdings.length} asset${holdings.length === 1 ? '' : 's'}${totalUsd > 0 ? ' at USD prices' : ''}`}
-          />
-          <Tile
-            label="Activity"
-            icon={<Activity className="h-4 w-4" />}
-            value={history ? `${nonVote.length >= 500 ? '500+' : nonVote.length}` : '—'}
-            sub={last ? `last ${new Date(last.timestamp * 1000).toLocaleDateString()}` : 'transactions'}
-          />
-          {validator ? (
-            <Tile label="Effective stake" icon={<ShieldCheck className="h-4 w-4" />} value={`${fmtCompact(validator.effectiveStake)} QRDX`} sub={`bonded ${fmtCompact(validator.stake)}`} />
-          ) : (
-            <Tile
-              label="Perps equity"
-              icon={<Gauge className="h-4 w-4" />}
-              value={perp && Number(perp.equity) > 0 ? `${fmtNum(perp.equity, 2)} ${perp.collateral_token.toUpperCase() === 'QRDX' ? 'QRDX' : ''}` : '—'}
-              sub={perpEquityUsd !== null && Number(perp?.equity) > 0 ? fmtUsd(perpEquityUsd) : `${positions.length} position${positions.length === 1 ? '' : 's'}`}
-            />
-          )}
-        </div>
-      </section>
-
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
-        <Panel title="Activity, last 30 days" icon={<BarChart3 className="h-4 w-4" />} bodyClassName="p-4" right={
-          <span className="flex items-center gap-3 text-[11px] text-muted-foreground">
-            <Legend className="bg-[hsl(var(--chart-1))]" label="Exchange" />
-            <Legend className="bg-[hsl(var(--chart-2))]" label="EVM" />
-            <Legend className="bg-[hsl(var(--chart-3))]" label="Transfers" />
-          </span>
-        }>
-          {history === null ? <p className="py-12 text-center text-sm text-muted-foreground">Loading…</p> : <Bars bars={activity} height={150} unit="transactions a day" />}
-        </Panel>
-        <Panel title="Overview" icon={<Layers className="h-4 w-4" />}>
-          <Row k="First seen">{first ? new Date(first.timestamp * 1000).toLocaleString() : '—'}</Row>
-          <Row k="Last active">{last ? new Date(last.timestamp * 1000).toLocaleString() : '—'}</Row>
-          {summary?.nonce !== null && summary?.nonce !== undefined && <Row k="Nonce">{summary.nonce}</Row>}
-          <Row k="Open orders">{orders.length}</Row>
-          <Row k="Liquidity positions">{lp.length}</Row>
-          <Row k="Perps positions">{positions.length}</Row>
-          {names && names.length > 0 && (
-            <Row k="QNS names">
-              <span className="break-all">{names.join(', ')}</span>
-            </Row>
-          )}
-          {authority && (authority.controllers.length > 0 || !authority.own_key || authority.agents.length > 0 || authority.subaccount_of || authority.multisig) && (
-            <>
-              {authority.multisig && <Row k="Multisig">{authority.multisig.threshold} of {authority.multisig.members.length}</Row>}
-              {authority.subaccount_of && (
-                <Row k="Sub-account of">
-                  <Link href={`/address/${authority.subaccount_of}`} className="font-mono text-primary hover:underline">{short(authority.subaccount_of)}</Link>
-                </Row>
-              )}
-              {authority.controllers.length > 0 && (
-                <Row k="Controllers">
-                  <span className="flex flex-col items-end gap-0.5">
-                    {authority.controllers.map((c) => (
-                      <Link key={c.address} href={`/address/${c.address}`} className="font-mono text-primary hover:underline">
-                        {short(c.address)}
-                        {c.members ? ` (${c.members.threshold} of ${c.members.members.length})` : ''}
-                      </Link>
-                    ))}
-                  </span>
-                </Row>
-              )}
-              {!authority.own_key && <Row k="Own key">Off: only its controllers sign</Row>}
-              {authority.delay > 0 && <Row k="Change delay">{Math.round(authority.delay / 3600)} h</Row>}
-              {authority.agents.length > 0 && <Row k="Trading agents">{authority.agents.length}</Row>}
-              {authority.pending_changes.length > 0 && <Row k="Waiting changes">{authority.pending_changes.length}</Row>}
-            </>
-          )}
-          {/^0xPQ/.test(address) && tradeLink(`/portfolio?address=${address}`) && (
-            <Row k="Portfolio and PnL">
-              <a href={tradeLink(`/portfolio?address=${address}`)!} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
-                View on QRDX Trade
-              </a>
-            </Row>
-          )}
-        </Panel>
-      </div>
-
-      {(() => {
-        const rolePanel = <RolePanel address={address} kind={kind} authority={authority} data={role} />
-        const hasRole = !!kind || !!authority?.multisig
-        const hasControls =
-          !!controlled &&
-          (controlled.subaccounts.length > 0 ||
-            controlled.vaults_led.length > 0 ||
-            controlled.controls.length > 0 ||
-            controlled.agent_for.length > 0 ||
-            controlled.multisigs.length > 0 ||
-            controlled.guardian_of.length > 0 ||
-            (authority?.agents.length ?? 0) > 0)
-        if (!hasRole && !hasControls) return null
-        return (
-          <div className={cn('grid gap-6', hasRole && hasControls && 'lg:grid-cols-2')}>
-            {hasRole && rolePanel}
-            {hasControls && <ControlsPanel address={address} controlled={controlled} authority={authority} />}
-          </div>
-        )
-      })()}
-
-      {holdings.length > 0 && (
-        <Panel title="Holdings" icon={<Coins className="h-4 w-4" />} bodyClassName="p-4">
-          {totalUsd > 0 && (
-            <div className="mb-4 flex h-2.5 overflow-hidden rounded-full bg-muted">
-              {holdings
-                .filter((h) => (h.usd ?? 0) > 0)
-                .map((h, i) => (
-                  <span
-                    key={h.asset}
-                    title={`${h.asset === 'QRDX' ? 'QRDX' : assetSymbol(h.asset, tokens)} ${((h.usd! / totalUsd) * 100).toFixed(1)}%`}
-                    className="h-full"
-                    style={{ width: `${(h.usd! / totalUsd) * 100}%`, background: `hsl(var(--chart-${(i % 3) + 1}))` }}
-                  />
-                ))}
-            </div>
-          )}
-          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {holdings.map((h) => {
-              const sym = h.asset === 'QRDX' ? 'QRDX' : assetSymbol(h.asset, tokens)
-              const body = (
+            <ShareAddress address={address} title={title} />
+          </>
+        }
+      >
+        <Stats
+          items={[
+            {
+              label: 'Worth',
+              value: a.counted ? (total > 0 ? fmtUsd(total) : a.holdings.length ? 'No price' : '$0') : <Shimmer className="h-7 w-28" />,
+              sub: a.counted ? `${a.holdings.length} kind${a.holdings.length === 1 ? '' : 's'} of coin, at today’s prices` : 'Counting',
+            },
+            {
+              label: 'QRDX',
+              value: summary ? fmtNum(summary.balance, Number(summary.balance) >= 1000 ? 2 : 6) : <Shimmer className="h-7 w-24" />,
+              sub: summary && a.qrdxUsd ? fmtUsd(Number(summary.balance) * Number(a.qrdxUsd.price)) : 'the chain’s own coin',
+            },
+            {
+              label: 'Transactions',
+              value: history ? `${people.length.toLocaleString('en-US')}${a.complete ? '' : '+'}` : <Shimmer className="h-7 w-16" />,
+              sub: last ? (
                 <>
-                  <TokenAvatar address={h.asset === 'QRDX' ? null : h.asset} symbol={sym} size={32} />
-                  <span className="min-w-0 flex-1">
-                    <span className="block font-medium">
-                      {sym} <VerifiedMark address={h.asset} />
-                    </span>
-                    <span className="num block text-xs text-muted-foreground">{fmtNum(h.balance, 6)}</span>
-                  </span>
-                  <span className="num text-right text-sm">
-                    {h.usd !== null ? fmtUsd(h.usd) : '—'}
-                    {totalUsd > 0 && h.usd !== null && <span className="block text-[11px] text-muted-foreground">{((h.usd / totalUsd) * 100).toFixed(1)}%</span>}
-                  </span>
+                  last one <TimeAgo timestamp={last.timestamp} />
                 </>
-              )
-              return h.asset === 'QRDX' ? (
-                <div key={h.asset} className="flex items-center gap-3 rounded-lg border px-3 py-2.5">
-                  {body}
-                </div>
+              ) : history && counted ? (
+                'only price votes lately'
               ) : (
-                <Link key={h.asset} href={`/address/${h.asset}`} className="flex items-center gap-3 rounded-lg border px-3 py-2.5 transition-colors hover:bg-accent/50">
-                  {body}
-                </Link>
-              )
-            })}
-          </div>
-        </Panel>
-      )}
-
-      <Panel>
-        <Tabs
-          className="px-2"
-          tabs={[
-            { id: 'history' as Tab, label: 'Transactions' },
-            ...(summary?.isContract ? [{ id: 'contract' as Tab, label: 'Contract' }] : []),
-            { id: 'tokens' as Tab, label: `Tokens (${balances?.length ?? '…'})` },
-            { id: 'nfts' as Tab, label: `NFTs${nftCount != null ? ` (${nftCount})` : ''}` },
-            { id: 'trading' as Tab, label: `Trading (${orders.length + lp.length + positions.length})` },
-            ...(validator ? [{ id: 'validator' as Tab, label: 'Validator' }] : []),
+                'none yet'
+              ),
+            },
+            validator
+              ? { label: 'Stake', value: fmtCompact(validator.effectiveStake), sub: `QRDX that counts, of ${fmtCompact(validator.stake)} put up` }
+              : { label: 'Perps equity', value: perpEquity > 0 ? fmtNum(perpEquity, 2) : '—', sub: a.positions.length ? `${a.positions.length} open position${a.positions.length === 1 ? '' : 's'}` : 'no open position' },
           ]}
-          value={tab}
-          onChange={setTab}
         />
-        {tab === 'history' && <HistoryTable load={load} address={address} />}
-        {tab === 'contract' && <ContractPanel address={address} />}
-        {tab === 'nfts' && <AccountNfts address={address} onCount={setNftCount} />}
-        {tab === 'tokens' && (
-          <div className="overflow-x-auto">
-            <table className="num w-full text-sm">
-              <thead className="text-[11px] uppercase tracking-wide text-muted-foreground">
-                <tr className="border-b text-left">
-                  <th className="px-4 py-2.5 font-medium">Token</th>
-                  <th className="px-3 py-2.5 text-right font-medium">Balance</th>
-                  <th className="px-3 py-2.5 text-right font-medium">Price</th>
-                  <th className="px-4 py-2.5 text-right font-medium">Value</th>
-                </tr>
-              </thead>
-              <tbody>
-                {holdings.map((h) => {
-                  const sym = h.asset === 'QRDX' ? 'QRDX' : assetSymbol(h.asset, tokens)
-                  const p = usdOf(prices, h.asset)
-                  return (
-                    <tr key={h.asset} className="border-b last:border-b-0 hover:bg-accent/40">
-                      <td className="px-4 py-2.5">
-                        {h.asset === 'QRDX' ? (
-                          <span className="font-medium">QRDX</span>
-                        ) : (
-                          <Link href={`/address/${h.asset}`} className="font-medium text-primary hover:underline">
-                            {sym} <span className="font-normal text-muted-foreground">{tokens.get(h.asset)?.name}</span>
-                          </Link>
-                        )}
-                      </td>
-                      <td className="px-3 py-2.5 text-right">{fmtNum(h.balance, 6)}</td>
-                      <td className="px-3 py-2.5 text-right">
-                        {p ? fmtUsd(Number(p.price)) : '—'}
-                        {p?.change24h != null && <span className={cn('ml-1.5 text-xs', toneOf(p.change24h))}>{Number(p.change24h).toFixed(2)}%</span>}
-                      </td>
-                      <td className="px-4 py-2.5 text-right">{h.usd !== null ? fmtUsd(h.usd) : '—'}</td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-            {balances === null && <p className="py-8 text-center text-sm text-muted-foreground">Reading balances…</p>}
+      </PageHeader>
+
+      <div className={cn(WRAP, 'pb-20')}>
+        <div className="frost sticky top-14 z-20 -mx-4 border-b px-3 sm:-mx-8 sm:px-7">
+          <LineTabs tabs={tabs} value={shown} onChange={setTab} label="Parts of this account" className="h-12" />
+        </div>
+
+        {shown === 'overview' && (
+          <div className="rise-in mt-6 space-y-6">
+            <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_372px]">
+              <div className="min-w-0 space-y-6">
+                {hasRole && <RolePanel kind={kind} authority={authority} data={role} />}
+              <Panel title="What it has been doing" right={<Legend items={ACTIVITY_LEGEND} />} bodyClassName="p-4 sm:p-5">
+                <AccountActivity
+                  history={history}
+                  complete={a.complete}
+                  onPick={(s) => {
+                    setStart(s)
+                    setTab('transactions')
+                  }}
+                />
+              </Panel>
+                <AccountHoldings account={a} />
+                {runs && <ControlsPanel address={address} controlled={a.controlled} authority={authority} />}
+            <Panel
+              title="Latest transactions"
+              right={
+                people.length > 6 ? (
+                  <button type="button" onClick={() => setTab('transactions')} className="text-foreground underline decoration-foreground/25 underline-offset-4 hover:decoration-foreground">
+                    See them all
+                  </button>
+                ) : undefined
+              }
+            >
+              {!history ? (
+                <div className="space-y-4 p-5">
+                  {[100, 90, 94, 86].map((w) => (
+                    <Shimmer key={w} className="h-7" style={{ width: `${w}%` }} />
+                  ))}
+                </div>
+              ) : people.length ? (
+                <TxRows txs={people.slice(0, 6)} fresh={a.fresh} />
+              ) : (
+                <Nothing title={counted ? 'Only price votes lately' : 'No transactions yet'}>{counted ? 'This validator reports prices to the chain. The Transactions tab can show those too.' : 'The first one shows here within a second of happening.'}</Nothing>
+              )}
+            </Panel>
+              </div>
+              <div className="min-w-0 space-y-6">
+              <Panel title="At a glance">
+                {first && <Row k="First seen">{first.timestamp ? formatDateTime(first.timestamp) : 'In the first block'}</Row>}
+                <Row k="Last active">{last ? formatDateTime(last.timestamp) : '—'}</Row>
+                {summary?.nonce != null && summary.nonce > 0 && (
+                  <Row k="Contract calls sent" hint="Its nonce: how many EVM transactions it has signed.">
+                    {summary.nonce.toLocaleString('en-US')}
+                  </Row>
+                )}
+                {!!a.names?.length && (
+                  <Row k="Names" wrap>
+                    {a.names.join(', ')}
+                  </Row>
+                )}
+                {inContracts !== address.toLowerCase() && (
+                  <Row k="In contracts" hint="The 20-byte address contracts know this account by. Both name the same account and the same coins.">
+                    <span className="inline-flex items-center gap-1">
+                      <span className="font-mono text-xs">{formatAddress(inContracts, 8, 6)}</span>
+                      <CopyButton value={inContracts} label="Copy its address in contracts" />
+                    </span>
+                  </Row>
+                )}
+                {authority?.subaccount_of && (
+                  <Row k="Sub-account of">
+                    <AddressLink address={authority.subaccount_of} />
+                  </Row>
+                )}
+                {authority && authority.controllers.length > 0 && (
+                  <div className="flex items-start justify-between gap-4 border-b border-foreground/[0.07] px-4 py-2.5 text-[13px] last:border-b-0 sm:px-5">
+                    <span className="text-muted-foreground">Signed for by</span>
+                    <span className="flex min-w-0 flex-col items-end gap-1">
+                      {authority.controllers.map((c) => (
+                        <span key={c.address}>
+                          <AddressLink address={c.address} />
+                          {c.members ? ` (${c.members.threshold} of ${c.members.members.length})` : ''}
+                        </span>
+                      ))}
+                    </span>
+                  </div>
+                )}
+                {authority && !authority.own_key && !kind && <Row k="Its own key">Off: only the accounts above sign</Row>}
+                {authority && authority.delay > 0 && <Row k="Changes wait for">{Math.round(authority.delay / 3600)} hours</Row>}
+                {authority && authority.pending_changes.length > 0 && <Row k="Changes waiting">{authority.pending_changes.length}</Row>}
+                {validator && (
+                  <>
+                    <Row k="Validating since">{validator.activationEpoch != null ? `epoch ${validator.activationEpoch.toLocaleString('en-US')}` : '—'}</Row>
+                    {validator.exitEpoch != null && <Row k="Leaves at">epoch {validator.exitEpoch.toLocaleString('en-US')}</Row>}
+                    <Row k="Slashed" hint="Whether it lost stake for signing two blocks for one slot.">
+                      {validator.slashed ? <span className="text-ask">Yes</span> : 'Never'}
+                    </Row>
+                  </>
+                )}
+              </Panel>
+                <Panel title="What it does most">
+                  <AccountHabits address={address} history={history} tokens={a.tokens} />
+                </Panel>
+              </div>
+            </div>
           </div>
         )}
-        {tab === 'trading' && <Trading orders={orders} lp={lp} perp={perp} tokens={tokens} />}
-        {tab === 'validator' && validator && (
-          <div>
-            <Row k="Status">{validator.status}</Row>
-            <Row k="Bonded stake">{fmtNum(validator.stake)} QRDX</Row>
-            <Row k="Effective stake">{fmtNum(validator.effectiveStake)} QRDX</Row>
-            <Row k="Activation epoch">{validator.activationEpoch ?? '—'}</Row>
-            <Row k="Exit epoch">{validator.exitEpoch ?? '—'}</Row>
-            <Row k="Slashed">{validator.slashed ? 'Yes' : 'No'}</Row>
-            <Row k="Public key">{validator.publicKeyBytes} bytes (ML-DSA-65)</Row>
+
+        {shown === 'transactions' && (
+          <Panel className="rise-in mt-6">
+            <HistoryTable load={a.load} address={address} live start={start ? { ...start, clear: () => setStart(null) } : null} />
+          </Panel>
+        )}
+        {shown === 'contract' && (
+          <div className="rise-in mt-6">
+            <ContractPanel address={address} />
           </div>
         )}
-      </Panel>
-    </div>
-  )
-}
-
-function Legend({ className, label }: { className: string; label: string }) {
-  return (
-    <span className="flex items-center gap-1">
-      <span className={cn('h-2 w-2 rounded-sm', className)} />
-      {label}
-    </span>
-  )
-}
-
-function Trading({ orders, lp, perp, tokens }: { orders: SpotOrder[]; lp: LpPosition[]; perp: PerpAccount | null; tokens: Map<string, import('@/lib/qrdx/indexed').NativeToken> }) {
-  const sym = (a: string) => assetSymbol(a, tokens)
-  const positions = Object.entries(perp?.positions ?? {}).filter(([, p]) => Number(p.size) !== 0)
-  const empty = !orders.length && !lp.length && !positions.length && !(perp && Number(perp.equity) > 0)
-  if (empty) return <p className="py-10 text-center text-sm text-muted-foreground">No open orders, liquidity or perps positions.</p>
-  return (
-    <div className="divide-y">
-      {perp && Number(perp.equity) > 0 && (
-        <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-4">
-          <Tile label="Perps equity" value={fmtNum(perp.equity, 2)} sub={perp.collateral_token || 'collateral'} />
-          <Tile label="Collateral" value={fmtNum(perp.collateral, 2)} />
-          <Tile label="Free" value={fmtNum(perp.withdrawable, 2)} />
-          <Tile label="Maintenance" value={fmtNum(perp.maintenance_margin, 2)} />
-        </div>
-      )}
-      {positions.map(([id, p]) => (
-        <div key={id} className="num flex flex-wrap items-center gap-4 px-4 py-2.5 text-sm">
-          <span className="font-medium">{id}</span>
-          <Pill tone={Number(p.size) > 0 ? 'bid' : 'ask'}>
-            {Number(p.size) > 0 ? 'Long' : 'Short'} {fmtNum(p.leverage, 1)}×
-          </Pill>
-          <span>size {fmtNum(p.size.replace('-', ''))}</span>
-          <span className="text-muted-foreground">entry {fmtNum(p.entry_price, 2)} · mark {fmtNum(p.mark_price, 2)}</span>
-          <span className={cn('ml-auto font-medium', toneOf(p.unrealized_pnl))}>{fmtNum(p.unrealized_pnl, 2)} uPnL</span>
-        </div>
-      ))}
-      {orders.map((o) => {
-        const [a, b] = o.pair.split(':')
-        return (
-          <div key={o.order_id} className="num flex flex-wrap items-center gap-4 px-4 py-2.5 text-sm">
-            <span className="font-medium">
-              {sym(a)}/{sym(b)}
-            </span>
-            <Pill tone={o.side === 'buy' ? 'bid' : 'ask'}>{o.side} limit</Pill>
-            <span>
-              {fmtNum(o.amount)} at {fmtNum(o.price, 8)}
-            </span>
-            <span className="ml-auto text-muted-foreground">filled {fmtNum(o.filled)}</span>
+        {shown === 'nfts' && (
+          <div className="rise-in mt-6">
+            <AccountNfts nfts={a.nfts} />
           </div>
-        )
-      })}
-      {lp.map((p) => (
-        <div key={p.position_id} className="num flex flex-wrap items-center gap-4 px-4 py-2.5 text-sm">
-          <span className="font-medium">
-            {sym(p.token0)}/{sym(p.token1)}
-          </span>
-          <Pill tone={p.in_range ? 'bid' : 'warn'}>{p.in_range ? 'in range' : 'out of range'}</Pill>
-          <span>
-            {fmtNum(p.amount0)} {sym(p.token0)} + {fmtNum(p.amount1)} {sym(p.token1)}
-          </span>
-          <span className="ml-auto text-muted-foreground">
-            fees {fmtNum(p.fees0)} / {fmtNum(p.fees1)}
-          </span>
-        </div>
-      ))}
-    </div>
+        )}
+        {shown === 'trading' && (
+          <div className="rise-in mt-6">
+            <AccountTrading address={address} account={a} />
+          </div>
+        )}
+      </div>
+    </>
   )
 }

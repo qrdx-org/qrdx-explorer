@@ -1,14 +1,15 @@
 'use client'
 
 import { Suspense, useEffect, useState } from 'react'
-import { Loader2 } from 'lucide-react'
 import { AccountView } from '@/components/address/AccountView'
 import { TokenView } from '@/components/address/TokenView'
-import { ErrorState } from '@/components/explorer/common'
+import { ErrorState, LoadingState } from '@/components/explorer/common'
+import { WRAP } from '@/components/motion'
+import { CollectionView } from '@/components/nft/CollectionView'
+import { cn } from '@/lib/utils'
 import { detectAddressFormat } from '@/lib/qrdx'
 import { getToken, type NativeToken } from '@/lib/qrdx/indexed'
 import { getNftCollection, type NftCollection } from '@/lib/qrdx/nfts'
-import { CollectionView } from '@/components/nft/CollectionView'
 
 /**
  * An address: a native token gets the token view (price, markets, pools, trades); a native NFT
@@ -31,23 +32,24 @@ export function AddressView({ address }: { address: string }) {
     }
   }, [address, evm])
 
-  return (
-    <div className="mx-auto max-w-7xl px-4 py-6">
-      {!format ? (
-        <ErrorState title="Invalid address" error={`"${address}" is not a QRDX address. Supported: 0xPQ… (post-quantum), 0xPQMS… (multisig), 0x… (EVM, contract or token), protocol accounts such as 0xSUBA… (sub-account), 0xUVLT… (vault) or 0xPOOL… (pool reserves), and Q…/R… (legacy).`} />
-      ) : token === undefined || (!token && collection === undefined) ? (
-        <p className="flex items-center justify-center gap-2 py-24 text-sm text-muted-foreground">
-          <Loader2 className="h-4 w-4 animate-spin" /> Loading address…
-        </p>
-      ) : token ? (
-        <TokenView token={token} />
-      ) : collection ? (
-        <Suspense>
-          <CollectionView collection={collection} />
-        </Suspense>
-      ) : (
-        <AccountView address={address} />
-      )}
-    </div>
-  )
+  if (!format)
+    return (
+      <div className={cn(WRAP, 'py-10')}>
+        <ErrorState title="Not a QRDX address" error={`“${address}” is none of the kinds QRDX uses: 0xPQ… (post-quantum), 0xPQMS… (multisig), 0x… (EVM, a contract or a token), the protocol’s own such as 0xSUBA…, 0xUVLT… or 0xPOOL…, and the legacy Q… and R….`} />
+      </div>
+    )
+  if (token) return <TokenView token={token} />
+  if (collection)
+    return (
+      <Suspense>
+        <CollectionView collection={collection} />
+      </Suspense>
+    )
+  if (token === undefined || collection === undefined)
+    return (
+      <div className={cn(WRAP, 'py-10')}>
+        <LoadingState label="Reading the address" />
+      </div>
+    )
+  return <AccountView address={address} />
 }

@@ -1,20 +1,23 @@
-import { Geist, Geist_Mono } from 'next/font/google'
+import { Geist, Geist_Mono, Instrument_Serif } from 'next/font/google'
 import './globals.css'
 import { ThemeProvider } from '@/components/theme-provider'
 import Navigation from '@/components/Navigation'
 import Footer from '@/components/Footer'
 import { StatusBar } from '@/components/chrome/StatusBar'
+import { Keys } from '@/components/chrome/Keys'
+import { PeekLayer } from '@/components/explorer/Peek'
 import { StaleBuildGuard } from '@/components/StaleBuildGuard'
 import { ChainProvider } from '@/components/explorer/ChainProvider'
 import { WalletProvider } from '@/lib/wallet/WalletContext'
-import type { Metadata } from 'next'
+import type { Metadata, Viewport } from 'next'
 
 const sans = Geist({ subsets: ['latin'], variable: '--font-geist' })
 const mono = Geist_Mono({ subsets: ['latin'], variable: '--font-geist-mono' })
+const serif = Instrument_Serif({ subsets: ['latin'], weight: '400', style: 'italic', variable: '--font-instrument' })
 
 export const metadata: Metadata = {
-  title: 'QRDX Explorer - Quantum Resistant Blockchain Explorer',
-  description: 'Explore the quantum-resistant blockchain. View transactions, blocks, addresses, and smart contracts on the QRDX network.',
+  title: 'QRDX Explorer: the whole chain, live',
+  description: 'See every block, transaction, account, token and market on QRDX as it happens, told in plain words.',
   keywords: ['quantum resistant', 'blockchain explorer', 'QRDX', 'transactions', 'blocks', 'addresses', 'validators', 'post-quantum cryptography'],
   authors: [{ name: 'QRDX Foundation' }],
   creator: 'QRDX Foundation',
@@ -26,8 +29,8 @@ export const metadata: Metadata = {
     type: 'website',
     locale: 'en_US',
     url: 'https://explorer.qrdx.org',
-    title: 'QRDX Explorer - Quantum Resistant Blockchain Explorer',
-    description: 'Explore the quantum-resistant blockchain. View transactions, blocks, addresses, and smart contracts.',
+    title: 'QRDX Explorer: the whole chain, live',
+    description: 'See every block, transaction, account, token and market on QRDX as it happens, told in plain words.',
     siteName: 'QRDX Explorer',
     images: [
       {
@@ -40,11 +43,18 @@ export const metadata: Metadata = {
   },
   twitter: {
     card: 'summary_large_image',
-    title: 'QRDX Explorer - Quantum Resistant Blockchain Explorer',
-    description: 'Explore the quantum-resistant blockchain. View transactions, blocks, addresses, and smart contracts.',
+    title: 'QRDX Explorer: the whole chain, live',
+    description: 'See every block, transaction, account, token and market on QRDX as it happens, told in plain words.',
     images: ['https://explorer.qrdx.org/logo.png'],
     creator: '@qrdx_org',
   },
+}
+
+export const viewport: Viewport = {
+  themeColor: [
+    { media: '(prefers-color-scheme: dark)', color: '#0a0a0a' },
+    { media: '(prefers-color-scheme: light)', color: '#ffffff' },
+  ],
 }
 
 /**
@@ -65,7 +75,7 @@ export default function RootLayout({
       <head>
         <script dangerouslySetInnerHTML={{ __html: ASSET_RECOVERY }} />
       </head>
-      <body className={`${sans.className} ${sans.variable} ${mono.variable}`}>
+      <body className={`${sans.className} ${sans.variable} ${mono.variable} ${serif.variable}`}>
         <StaleBuildGuard />
         <ThemeProvider
           attribute="class"
@@ -77,10 +87,12 @@ export default function RootLayout({
             <WalletProvider>
               <div className="flex min-h-screen flex-col bg-background">
                 <Navigation />
-                <main className="flex-1">{children}</main>
+                <main id="main" className="min-w-0 flex-1">{children}</main>
                 <Footer />
                 <StatusBar />
               </div>
+              <Keys />
+              <PeekLayer />
             </WalletProvider>
           </ChainProvider>
         </ThemeProvider>

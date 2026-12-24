@@ -1,11 +1,13 @@
 'use client'
 
-import { useState } from 'react'
-import { ArrowDownToLine, ArrowLeftRight, ArrowUpFromLine, CheckCircle2, Clock, Coins, Search, ShieldAlert, ShieldCheck } from 'lucide-react'
-import { AddressLink, BlockLink, TxLink } from '@/components/explorer/common'
+import { FindDeposit } from '@/components/bridge/FindDeposit'
+import { HowItMoves } from '@/components/bridge/HowItMoves'
+import { AddressLink, BlockLink, CopyButton, TxLink } from '@/components/explorer/common'
 import { usePolled } from '@/components/explorer/hooks'
-import { Panel, Pill, Row, Tile, fmtNum } from '@/components/explorer/ui'
-import { getBridgeAssets, getBridgeDeposit, getBridgeGuardrails, getBridgeHeads, getBridgeWithdrawals, getDoomsday, type BridgeDeposit, type BridgeHead } from '@/lib/qrdx/consensus'
+import { Meter, Panel, Pill, Row, Table, TD, TH, fmtNum } from '@/components/explorer/ui'
+import { Nothing, PageHeader, Shimmer, Stats, WRAP } from '@/components/motion'
+import { getBridgeAssets, getBridgeGuardrails, getBridgeHeads, getBridgeWithdrawals, getDoomsday, type BridgeAsset, type BridgeHead } from '@/lib/qrdx/consensus'
+import { cn } from '@/lib/utils'
 
 const WITHDRAWALS = 1000
 
@@ -13,21 +15,24 @@ const WITHDRAWALS = 1000
 const CHAINS: Record<number, string> = { 1: 'Ethereum', 10: 'Optimism', 56: 'BNB Chain', 137: 'Polygon', 8453: 'Base', 42161: 'Arbitrum', 11155111: 'Sepolia', 421614: 'Arbitrum Sepolia' }
 const chainName = (id: number) => CHAINS[id] ?? `chain ${id}`
 
-const span = (seconds: number) => (seconds % 86400 === 0 ? `${seconds / 86400} day${seconds === 86400 ? '' : 's'}` : seconds % 3600 === 0 ? `${seconds / 3600} h` : `${Math.round(seconds / 60)} min`)
+const span = (s: number) => (s % 86400 === 0 ? `${s / 86400} day${s === 86400 ? '' : 's'}` : s % 3600 === 0 ? `${s / 3600} hour${s === 3600 ? '' : 's'}` : `${Math.round(s / 60)} minutes`)
+const short = (a: string) => `${a.slice(0, 10)}…${a.slice(-6)}`
 
-/**
- * The consensus bridge (qrdx-node docs/BRIDGE.md): what it carries, its guardrails and the
- * Doomsday Protocol's state, the source-chain heads deposits are proven against, the withdrawals
- * waiting for release on their source chains, and a deposit's progress by id.
- */
+/** Made today of a coin: the node keeps [day, amount] per token address, and an older day counts for nothing. */
+function usedOf(byDay: Record<string, unknown>, asset: BridgeAsset | undefined, period: number): number | null {
+  if (!asset) return null
+  const of = Object.entries(byDay).find(([k]) => k.toLowerCase() === asset.token_address.toLowerCase())?.[1]
+  if (!Array.isArray(of)) return 0
+  return Number(of[0]) === Math.floor(Date.now() / 1000 / period) ? Number(of[1]) : 0
+}
+
+/** Coins from other chains: how they come and go, what guards them, and where a deposit or withdrawal has got to. */
 export default function BridgePage() {
   const assets = usePolled(() => getBridgeAssets(), 60_000)
   const withdrawals = usePolled(() => getBridgeWithdrawals(1, WITHDRAWALS), 15_000)
-  const [query, setQuery] = useState('')
-  const [deposit, setDeposit] = useState<{ id: string; result: BridgeDeposit | null; error: string | null } | null>(null)
   const guard = usePolled(() => getBridgeGuardrails().catch(() => null), 60_000)
   const doom = usePolled(() => getDoomsday().catch(() => null), 60_000)
-  // Attested heads of every chain the bridge names (its assets' sources and its canaries').
+  // The heads of every chain the bridge names: its assets' and its canaries'.
   const chainKey = [...new Set([...(assets.data ?? []).map((a) => a.chain), ...Object.keys(doom.data?.canaries ?? {}).map(Number)])].sort((a, b) => a - b).join(',')
   const heads = usePolled(
     async () => {
@@ -38,284 +43,218 @@ export default function BridgePage() {
     30_000,
     [chainKey]
   )
-  const symbolOf = new Map((assets.data ?? []).map((a) => [`${a.chain}:${a.source_token.toLowerCase()}`, a]))
-  const list = [...(withdrawals.data ?? [])].reverse()
-  const validId = /^\d+:\d+$/.test(query.trim())
-
-  const lookup = async () => {
-    const id = query.trim()
-    setDeposit({ id, result: null, error: null })
-    try {
-      setDeposit({ id, result: await getBridgeDeposit(id), error: null })
-    } catch (e) {
-      setDeposit({ id, result: null, error: e instanceof Error ? e.message : String(e) })
-    }
-  }
-
-  if (assets.error && !assets.data)
-    return (
-      <div className="mx-auto max-w-7xl px-4 py-8">
-        <h1 className="text-2xl font-semibold tracking-tight">Bridge</h1>
-        <Panel className="mt-6" bodyClassName="py-12 text-center text-sm text-muted-foreground">
-          This node does not serve bridge_* ({assets.error}).
-        </Panel>
-      </div>
-    )
+  const list = assets.data ?? []
+  const symbolOf = new Map(list.map((a) => [`${a.chain}:${a.source_token.toLowerCase()}`, a]))
+  const out = [...(withdrawals.data ?? [])].reverse()
+  const chains = [...new Set(list.map((a) => a.chain))]
+  const g = guard.data
+  const d = doom.data
+  const off = !!assets.error && !assets.data
 
   return (
-    <div className="mx-auto max-w-7xl space-y-6 px-4 py-8">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Bridge</h1>
-        <p className="mt-1 max-w-3xl text-sm text-muted-foreground">
-          Tokens locked in a lockbox on another chain are minted here once validators holding more than two thirds of the committee&apos;s stake attest the deposit, or once anyone
-          proves the lockbox&apos;s record of it against a source-chain head the validators attested. A withdrawal burns the token here; the lockbox&apos;s custodian releases it on the
-          source chain once the block is final.
-        </p>
-      </div>
-
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
-        <Tile label="Bridged assets" icon={<Coins className="h-4 w-4" />} value={assets.data ? assets.data.length : '—'} sub="set by the chain spec" />
-        <Tile label="Withdrawals" icon={<ArrowUpFromLine className="h-4 w-4" />} value={withdrawals.data ? withdrawals.data.length.toLocaleString() : '—'} sub={withdrawals.data && withdrawals.data.length >= WITHDRAWALS ? `the first ${WITHDRAWALS.toLocaleString()}` : 'recorded on QRDX'} />
-        <Tile label="Source chains" icon={<ArrowLeftRight className="h-4 w-4" />} value={assets.data ? new Set(assets.data.map((a) => a.chain)).size : '—'} sub={assets.data?.length ? [...new Set(assets.data.map((a) => chainName(a.chain)))].join(', ') : ''} />
-      </div>
-
-      <div className="grid gap-6 lg:grid-cols-2">
-        <Panel
-          title="Guardrails"
-          icon={<ShieldCheck className="h-4 w-4" />}
-          right={guard.data ? guard.data.mint_paused ? <Pill tone="warn">Minting paused</Pill> : <Pill tone="bid">Minting open</Pill> : null}
-        >
-          {!guard.data ? (
-            <p className="py-10 text-center text-sm text-muted-foreground">{guard.loading ? 'Loading…' : 'This node does not report the bridge’s guardrails.'}</p>
-          ) : (
-            <>
-              <Row k="Deposit window">{span(guard.data.deposit_window)} from the source block</Row>
-              <Row k="Minting">{guard.data.mint_paused ? 'paused by governance' : 'open'}</Row>
-              {Object.entries(guard.data.mint_limits).map(([sym, l]) => (
-                <Row key={sym} k={`${sym} limit`}>
-                  {fmtNum(l.per_day, 2)} per {span(guard.data!.mint_period)} · cap {fmtNum(l.cap, 2)}
-                </Row>
-              ))}
-              {Object.keys(guard.data.mint_limits).length === 0 && <Row k="Mint limits">none set</Row>}
-              <p className="px-4 py-2 text-[11px] text-muted-foreground">
-                A deposit older than the window can never be minted; the custodian refunds it on the source chain.
-              </p>
-            </>
-          )}
-        </Panel>
-
-        <Panel
-          title="Doomsday Protocol"
-          icon={<ShieldAlert className="h-4 w-4" />}
-          right={doom.data ? doom.data.triggered ? <Pill tone="ask">Triggered</Pill> : <Pill tone="bid">Not triggered</Pill> : null}
-        >
-          {!doom.data ? (
-            <p className="py-10 text-center text-sm text-muted-foreground">{doom.loading ? 'Loading…' : 'This node does not report the Doomsday Protocol.'}</p>
-          ) : (
-            <>
-              {doom.data.triggered ? (
-                <>
-                  <Row k="Triggered">{new Date(doom.data.triggered.time * 1000).toLocaleString()}</Row>
-                  <Row k="Block">
-                    <BlockLink height={doom.data.triggered.height} />
-                  </Row>
-                  <Row k="Cause">{doom.data.triggered.cause}</Row>
-                </>
-              ) : (
-                <Row k="State">No canary key has signed</Row>
-              )}
-              {Object.entries(doom.data.canaries).map(([chain, address]) => (
-                <Row key={chain} k={`Canary on ${chainName(Number(chain))}`}>
-                  <span className="font-mono text-xs">{address}</span>
-                </Row>
-              ))}
-              {Object.keys(doom.data.canaries).length === 0 && <Row k="Canaries">none on this network</Row>}
-              <p className="px-4 py-2 text-[11px] text-muted-foreground">
-                A canary is an account on another chain whose classical key nobody should be able to use. A signature from it proves that key type is broken: bridge minting stops and
-                classical accounts move to their post-quantum successors.
-              </p>
-            </>
-          )}
-        </Panel>
-      </div>
-
-      {(heads.data?.length ?? 0) > 0 && (
-        <Panel title="Attested heads" icon={<ArrowLeftRight className="h-4 w-4" />} right={<span className="text-xs text-muted-foreground">bridge_getHeads</span>}>
-          <div className="overflow-x-auto">
-            <table className="num w-full text-sm">
-              <thead className="text-[11px] uppercase tracking-wide text-muted-foreground">
-                <tr className="border-b text-left">
-                  <th className="px-4 py-2.5 font-medium">Chain</th>
-                  <th className="px-3 py-2.5 text-right font-medium">Newest head</th>
-                  <th className="px-3 py-2.5 font-medium">State root</th>
-                  <th className="px-3 py-2.5 font-medium">Finalized</th>
-                  <th className="px-4 py-2.5 text-right font-medium">Kept</th>
-                </tr>
-              </thead>
-              <tbody>
-                {heads.data!.map((h) => (
-                  <tr key={h.chain} className="border-b last:border-b-0">
-                    <td className="px-4 py-2.5 font-medium">{chainName(h.chain)}</td>
-                    <td className="px-3 py-2.5 text-right">{h.newest ? h.newest.height.toLocaleString() : '—'}</td>
-                    <td className="px-3 py-2.5 font-mono text-xs">{h.newest ? `${h.newest.state_root.slice(0, 18)}…` : 'none attested yet'}</td>
-                    <td className="px-3 py-2.5 text-xs text-muted-foreground">{h.newest ? new Date(h.newest.timestamp * 1000).toLocaleString() : '—'}</td>
-                    <td className="px-4 py-2.5 text-right text-muted-foreground">{h.count}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <p className="border-t px-4 py-2 text-[11px] text-muted-foreground">
-            Validators attest each source chain&apos;s finalized head. BRIDGE_PROVE_DEPOSIT mints a deposit on a storage proof against one of these state roots.
-          </p>
-        </Panel>
-      )}
-
-      <Panel title="Assets" icon={<Coins className="h-4 w-4" />} right={<span className="text-xs text-muted-foreground">bridge_getAssets</span>}>
-        {!assets.data ? (
-          <p className="py-10 text-center text-sm text-muted-foreground">Loading…</p>
-        ) : assets.data.length === 0 ? (
-          <p className="px-4 py-10 text-center text-sm text-muted-foreground">No bridged assets on this network: the chain spec&apos;s BRIDGE_ASSETS lists none.</p>
+    <div>
+      <PageHeader eyebrow="Bridge" title={[{ text: 'Coins from' }, { text: 'elsewhere', serif: true }]} text="A coin can be locked on another chain and used here. The validators watch the lock, and no key anywhere can make a bridged coin out of nothing.">
+        <Stats
+          items={[
+            { label: 'Coins', value: assets.data ? list.length.toLocaleString('en-US') : off ? '–' : '…', sub: list.length ? list.map((a) => a.symbol).slice(0, 4).join(', ') : assets.data ? 'none on this network yet' : undefined },
+            { label: 'Coming in', value: g ? (g.mint_paused || g.doomsday ? 'Paused' : 'Open') : guard.loading ? '…' : '–', sub: g ? (g.doomsday ? 'an old key type was broken' : g.mint_paused ? 'by a vote' : 'deposits are paid out here') : undefined, tone: g?.mint_paused || g?.doomsday ? 'text-warn' : undefined },
+            { label: 'Withdrawals', value: withdrawals.data ? `${withdrawals.data.length.toLocaleString('en-US')}${withdrawals.data.length >= WITHDRAWALS ? '+' : ''}` : withdrawals.error ? '–' : '…', sub: 'burned here to be paid out there' },
+            { label: 'Emergency', value: d ? (d.triggered ? 'Yes' : 'No') : doom.loading ? '…' : '–', sub: d ? (d.triggered ? 'the old keys no longer work' : 'no old key has been broken') : undefined, tone: d?.triggered ? 'text-ask' : undefined },
+          ]}
+        />
+      </PageHeader>
+      <div className={cn(WRAP, 'space-y-6 py-8')}>
+        {off ? (
+          <Panel>
+            <Nothing title="No bridge here">This network’s node does not answer questions about a bridge.</Nothing>
+          </Panel>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="num w-full text-sm">
-              <thead className="text-[11px] uppercase tracking-wide text-muted-foreground">
-                <tr className="border-b text-left">
-                  <th className="px-4 py-2.5 font-medium">Asset</th>
-                  <th className="px-3 py-2.5 font-medium">Source</th>
-                  <th className="px-3 py-2.5 font-medium">Token on QRDX</th>
-                  <th className="px-4 py-2.5 text-right font-medium">Supply here</th>
-                </tr>
-              </thead>
-              <tbody>
-                {assets.data.map((a) => (
-                  <tr key={a.token_address} className="border-b last:border-b-0">
-                    <td className="px-4 py-2.5 font-medium">{a.symbol}</td>
-                    <td className="px-3 py-2.5 text-xs">
-                      {chainName(a.chain)}
-                      <span className="block font-mono text-[11px] text-muted-foreground">{a.source_token}</span>
-                    </td>
-                    <td className="max-w-[220px] px-3 py-2.5">
-                      <AddressLink address={a.token_address} />
-                    </td>
-                    <td className="px-4 py-2.5 text-right">
-                      {fmtNum(a.supply, 4)} {a.symbol}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Panel>
-
-      <Panel title="Deposit status" icon={<ArrowDownToLine className="h-4 w-4" />}>
-        <div className="space-y-3 p-4">
-          <p className="text-xs text-muted-foreground">
-            A deposit&apos;s id is its source chain and the number the lockbox gave it: <span className="font-mono">42161:17</span>.
-          </p>
-          <form
-            className="flex gap-2"
-            onSubmit={(e) => {
-              e.preventDefault()
-              if (validId) void lookup()
-            }}
-          >
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="chain:deposit number"
-              aria-label="Deposit id"
-              spellCheck={false}
-              className="h-9 min-w-0 flex-1 rounded-md border bg-background px-3 font-mono text-xs"
-            />
-            <button type="submit" disabled={!validId} className="inline-flex h-9 items-center gap-1.5 rounded-md border px-3 text-sm hover:bg-accent disabled:opacity-50">
-              <Search className="h-4 w-4" /> Look up
-            </button>
-          </form>
-          {deposit && (
-            <div className="rounded-md border p-3 text-sm">
-              {deposit.error ? (
-                <p className="text-ask">{deposit.error}</p>
-              ) : !deposit.result ? (
-                <p className="text-muted-foreground">Looking up…</p>
-              ) : deposit.result.minted ? (
-                <p className="flex items-center gap-2">
-                  <CheckCircle2 className="h-4 w-4 text-bid" /> Minted on QRDX.
-                </p>
-              ) : deposit.result.pending.length ? (
-                <div className="space-y-1">
-                  <p className="flex items-center gap-2">
-                    <Clock className="h-4 w-4 text-warn" /> Being attested: {deposit.result.pending.length} version{deposit.result.pending.length === 1 ? '' : 's'} of this deposit seen.
-                  </p>
-                  {deposit.result.pending.map((p, i) => (
-                    <p key={i} className="text-xs text-muted-foreground">
-                      {Array.isArray(p.voters) ? p.voters.length : Object.keys(p.voters).length} validator vote(s) since block {p.since.toLocaleString()}
-                    </p>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-muted-foreground">
-                  Not minted, and no validator has attested it yet. Deposits are read once the source chain finalizes the block; anyone can also mint one with a proof
-                  (BRIDGE_PROVE_DEPOSIT).
-                </p>
-              )}
+          <>
+            <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_400px]">
+              <HowItMoves from={chains.length === 1 ? chainName(chains[0]) : 'Another chain'} window={g ? span(g.deposit_window) : null} />
+              <FindDeposit assets={list} chainName={chainName} />
             </div>
-          )}
-        </div>
-      </Panel>
 
-      <Panel title="Withdrawals" icon={<ArrowUpFromLine className="h-4 w-4" />} right={<span className="text-xs text-muted-foreground">newest first</span>}>
-        {!withdrawals.data ? (
-          <p className="py-10 text-center text-sm text-muted-foreground">{withdrawals.error ?? 'Loading…'}</p>
-        ) : list.length === 0 ? (
-          <p className="px-4 py-10 text-center text-sm text-muted-foreground">No withdrawals yet. BRIDGE_WITHDRAW burns a bridged token and records one here.</p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="num w-full text-sm">
-              <thead className="text-[11px] uppercase tracking-wide text-muted-foreground">
-                <tr className="border-b text-left">
-                  <th className="px-4 py-2.5 font-medium">#</th>
-                  <th className="px-3 py-2.5 font-medium">From</th>
-                  <th className="px-3 py-2.5 font-medium">To</th>
-                  <th className="px-3 py-2.5 text-right font-medium">Amount</th>
-                  <th className="px-3 py-2.5 font-medium">Block</th>
-                  <th className="px-4 py-2.5 font-medium">Transaction</th>
-                </tr>
-              </thead>
-              <tbody>
-                {list.map((w) => {
-                  const asset = symbolOf.get(`${w.chain}:${w.token.toLowerCase()}`)
-                  return (
-                    <tr key={w.id} className="border-b last:border-b-0">
-                      <td className="px-4 py-2.5 text-muted-foreground">{w.id}</td>
-                      <td className="max-w-[200px] px-3 py-2.5">
-                        <AddressLink address={w.from} />
+            <Panel title="What can cross">
+              {!assets.data ? (
+                <Shimmer className="m-5 h-10" />
+              ) : !list.length ? (
+                <Nothing title="Nothing on this network yet">Which coins can cross is part of the chain’s rules. This network’s name none.</Nothing>
+              ) : (
+                <Table
+                  head={
+                    <>
+                      <th className={TH}>Coin</th>
+                      <th className={TH}>From</th>
+                      <th className={cn(TH, 'hidden md:table-cell')}>Here it is</th>
+                      <th className={cn(TH, 'text-right')}>Used here</th>
+                    </>
+                  }
+                >
+                  {list.map((a) => (
+                    <tr key={a.token_address} data-row={`/address/${a.token_address}`} className="border-b border-foreground/[0.07] transition-colors last:border-b-0">
+                      <td className={cn(TD, 'font-medium')}>{a.symbol}</td>
+                      <td className={TD}>
+                        {chainName(a.chain)}
+                        <span className="flex items-center gap-1 font-mono text-[11px] text-muted-foreground">
+                          {short(a.source_token)} <CopyButton value={a.source_token} />
+                        </span>
                       </td>
-                      <td className="px-3 py-2.5 text-xs">
-                        <span className="font-mono">{w.to.slice(0, 10)}…{w.to.slice(-6)}</span>
-                        <span className="block text-[11px] text-muted-foreground">on {chainName(w.chain)}</span>
+                      <td className={cn(TD, 'hidden md:table-cell')}>
+                        <AddressLink address={a.token_address} />
                       </td>
-                      <td className="px-3 py-2.5 text-right">
-                        {fmtNum(w.amount, 6)} {asset?.symbol ?? ''}
-                      </td>
-                      <td className="px-3 py-2.5">
-                        <BlockLink height={w.height} />
-                      </td>
-                      <td className="max-w-[160px] px-4 py-2.5">
-                        <TxLink hash={w.tx_hash} />
-                      </td>
+                      <td className={cn(TD, 'text-right')}>{fmtNum(a.supply, 4)}</td>
                     </tr>
+                  ))}
+                </Table>
+              )}
+            </Panel>
+
+            <div className="grid items-start gap-6 lg:grid-cols-2">
+              <Panel title="What guards it" right={g ? <Pill tone={g.mint_paused ? 'warn' : 'muted'}>{g.mint_paused ? 'Paused by a vote' : 'Open'}</Pill> : undefined}>
+                {!g ? (
+                  guard.loading ? (
+                    <Shimmer className="m-5 h-16" />
+                  ) : (
+                    <Nothing title="Not known">This node does not say what limits its bridge.</Nothing>
                   )
-                })}
-              </tbody>
-            </table>
-          </div>
+                ) : (
+                  <>
+                    <Row k="A deposit is good for" hint="Older ones are given back on the other chain.">
+                      {span(g.deposit_window)}
+                    </Row>
+                    <Row k="Stopped by">a vote of the validators</Row>
+                    {Object.entries(g.mint_limits).map(([sym, l]) => {
+                      const used = usedOf(g.minted_by_day, list.find((a) => a.symbol === sym), g.mint_period)
+                      return (
+                        <div key={sym} className="border-b border-foreground/[0.07] px-4 py-3 text-[13px] last:border-b-0 sm:px-5">
+                          <div className="flex justify-between gap-4">
+                            <span className="text-muted-foreground">{sym}</span>
+                            <span className="num text-right">
+                              {used != null && `${fmtNum(used, 2)} of `}
+                              {fmtNum(l.per_day, 2)} every {span(g.mint_period)}, {fmtNum(l.cap, 2)} in all
+                            </span>
+                          </div>
+                          {used != null && <Meter value={used / Math.max(1e-9, Number(l.per_day))} className="mt-2" />}
+                        </div>
+                      )
+                    })}
+                    {!Object.keys(g.mint_limits).length && <Row k="Most that can come in">{list.length ? 'No limit set' : 'No coins to limit yet'}</Row>}
+                  </>
+                )}
+              </Panel>
+              <Panel title="If old keys are broken" right={d ? <Pill tone={d.triggered ? 'ask' : 'muted'}>{d.triggered ? 'It happened' : 'Not happened'}</Pill> : undefined}>
+                {!d ? (
+                  doom.loading ? (
+                    <Shimmer className="m-5 h-16" />
+                  ) : (
+                    <Nothing title="Not known">This node does not report on it.</Nothing>
+                  )
+                ) : (
+                  <>
+                    {d.triggered && (
+                      <>
+                        <Row k="When">{new Date(d.triggered.time * 1000).toLocaleString()}</Row>
+                        <Row k="In block">
+                          <BlockLink height={d.triggered.height} />
+                        </Row>
+                        <Row k="Why" wrap>
+                          {d.triggered.cause}
+                        </Row>
+                      </>
+                    )}
+                    {Object.entries(d.canaries).map(([chain, address]) => (
+                      <Row key={chain} k={`Bait on ${chainName(Number(chain))}`}>
+                        <span className="inline-flex items-center gap-1 font-mono text-xs">
+                          {short(address)} <CopyButton value={address} />
+                        </span>
+                      </Row>
+                    ))}
+                    {!Object.keys(d.canaries).length && <Row k="Bait accounts">none on this network</Row>}
+                    <p className="px-4 py-3.5 text-[13px] leading-relaxed text-muted-foreground sm:px-5">
+                      A bait account sits on another chain, with an older kind of key that no one should be able to use. If it ever signs, a quantum computer broke that key: nothing more comes in over the bridge, and accounts with such keys move to new ones.
+                    </p>
+                  </>
+                )}
+              </Panel>
+            </div>
+
+            {(heads.data?.length ?? 0) > 0 && (
+              <Panel title="What the validators last saw there">
+                <Table
+                  head={
+                    <>
+                      <th className={TH}>Chain</th>
+                      <th className={cn(TH, 'text-right')}>Block</th>
+                      <th className={cn(TH, 'hidden md:table-cell')}>State</th>
+                      <th className={cn(TH, 'text-right')}>Made</th>
+                    </>
+                  }
+                >
+                  {heads.data!.map((h) => (
+                    <tr key={h.chain} className="border-b border-foreground/[0.07] last:border-b-0">
+                      <td className={cn(TD, 'font-medium')}>{chainName(h.chain)}</td>
+                      <td className={cn(TD, 'text-right')}>{h.newest ? h.newest.height.toLocaleString('en-US') : '–'}</td>
+                      <td className={cn(TD, 'hidden font-mono text-xs text-muted-foreground md:table-cell')}>{h.newest ? `${h.newest.state_root.slice(0, 18)}…` : 'nothing yet'}</td>
+                      <td className={cn(TD, 'text-right text-muted-foreground')}>{h.newest ? new Date(h.newest.timestamp * 1000).toLocaleString() : '–'}</td>
+                    </tr>
+                  ))}
+                </Table>
+              </Panel>
+            )}
+
+            <Panel title="Withdrawals" right={out.length ? 'Newest first' : undefined}>
+              {!withdrawals.data ? (
+                withdrawals.error ? (
+                  <Nothing title="Could not be read">{withdrawals.error}</Nothing>
+                ) : (
+                  <Shimmer className="m-5 h-10" />
+                )
+              ) : !out.length ? (
+                <Nothing title="None yet">Each coin sent back to its own chain is listed here from the moment it is burned.</Nothing>
+              ) : (
+                <>
+                  <Table
+                    head={
+                      <>
+                        <th className={cn(TH, 'w-14')}>#</th>
+                        <th className={TH}>From</th>
+                        <th className={cn(TH, 'hidden sm:table-cell')}>To</th>
+                        <th className={cn(TH, 'text-right')}>Amount</th>
+                        <th className={cn(TH, 'hidden text-right md:table-cell')}>Block</th>
+                        <th className={cn(TH, 'hidden text-right lg:table-cell')}>Transaction</th>
+                      </>
+                    }
+                  >
+                    {out.map((w) => (
+                      <tr key={w.id} data-row={`/tx/${w.tx_hash}`} className="border-b border-foreground/[0.07] transition-colors last:border-b-0">
+                        <td className={cn(TD, 'text-muted-foreground')}>{w.id}</td>
+                        <td className={TD}>
+                          <AddressLink address={w.from} />
+                        </td>
+                        <td className={cn(TD, 'hidden sm:table-cell')}>
+                          <span className="font-mono text-xs">{short(w.to)}</span>
+                          <span className="block text-[11px] text-muted-foreground">on {chainName(w.chain)}</span>
+                        </td>
+                        <td className={cn(TD, 'text-right font-medium')}>
+                          {fmtNum(w.amount, 6)} {symbolOf.get(`${w.chain}:${w.token.toLowerCase()}`)?.symbol ?? ''}
+                        </td>
+                        <td className={cn(TD, 'hidden text-right md:table-cell')}>
+                          <BlockLink height={w.height} />
+                        </td>
+                        <td className={cn(TD, 'hidden text-right lg:table-cell')}>
+                          <TxLink hash={w.tx_hash} />
+                        </td>
+                      </tr>
+                    ))}
+                  </Table>
+                  <p className="border-t px-4 py-3 text-xs text-muted-foreground sm:px-5">Paying out happens on the other chain. This list shows what was burned here, not whether it was paid out yet.</p>
+                </>
+              )}
+            </Panel>
+          </>
         )}
-        <p className="border-t px-4 py-2 text-[11px] text-muted-foreground">
-          Releases happen on the source chain and the node does not record them: this list shows what was burned here, not whether the custodian has paid it out yet.
-        </p>
-      </Panel>
+      </div>
     </div>
   )
 }

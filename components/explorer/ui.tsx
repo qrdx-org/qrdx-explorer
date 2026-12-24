@@ -1,28 +1,35 @@
+'use client'
+
+import type { ReactNode } from 'react'
+import { CARD, LineTabs, RollingNumber, spotlight, Tip } from '@/components/motion'
 import { cn } from '@/lib/utils'
 
-/** A titled card, the explorer's basic surface. */
+export { fmtCompact, fmtNum, fmtPct, fmtUsd, toneOf } from '@/lib/num'
+
+/** A titled surface, the explorer's basic card. `flush` drops the rule under its heading. */
 export function Panel({
   title,
-  icon,
   right,
   className,
   bodyClassName,
+  flush,
+  id,
   children,
 }: {
-  title?: React.ReactNode
-  icon?: React.ReactNode
-  right?: React.ReactNode
+  title?: ReactNode
+  right?: ReactNode
   className?: string
   bodyClassName?: string
-  children: React.ReactNode
+  flush?: boolean
+  id?: string
+  children: ReactNode
 }) {
   return (
-    <section className={cn('overflow-hidden rounded-xl border bg-card', className)}>
+    <section id={id} className={cn(CARD, 'min-w-0', className)}>
       {(title || right) && (
-        <div className="flex min-h-12 items-center gap-2 border-b px-4 py-2">
-          {icon && <span className="text-primary">{icon}</span>}
-          {title && <h2 className="text-sm font-semibold">{title}</h2>}
-          {right && <div className="ml-auto flex items-center gap-2">{right}</div>}
+        <div className={cn('flex min-h-12 flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 sm:px-5', !flush && 'border-b')}>
+          {title && <h2 className="text-[13.5px] font-medium tracking-tight">{title}</h2>}
+          {right && <div className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">{right}</div>}
         </div>
       )}
       <div className={bodyClassName}>{children}</div>
@@ -30,53 +37,90 @@ export function Panel({
   )
 }
 
-export function Tile({ label, value, sub, icon, className }: { label: string; value: React.ReactNode; sub?: React.ReactNode; icon?: React.ReactNode; className?: string }) {
+/** Tabs on top of a card. */
+export function Tabs<T extends string>({ tabs, value, onChange, label, className }: { tabs: readonly { id: T; label: ReactNode; count?: number }[]; value: T; onChange: (v: T) => void; label?: string; className?: string }) {
   return (
-    <div className={cn('rounded-xl border bg-card px-4 py-3.5', className)}>
-      <div className="flex items-center justify-between text-xs text-muted-foreground">
-        {label}
-        {icon && <span className="text-muted-foreground/70">{icon}</span>}
-      </div>
-      <div className="num mt-1 truncate text-xl font-semibold tracking-tight">{value}</div>
-      {sub && <div className="mt-0.5 truncate text-xs text-muted-foreground">{sub}</div>}
+    <div className={cn('h-12 border-b px-1 sm:px-2', className)}>
+      <LineTabs tabs={tabs} value={value} onChange={onChange} label={label} />
     </div>
   )
 }
 
-export function Tabs<T extends string>({ tabs, value, onChange, className }: { tabs: { id: T; label: React.ReactNode }[]; value: T; onChange: (v: T) => void; className?: string }) {
+const TONES = {
+  muted: 'border-foreground/12 text-muted-foreground',
+  primary: 'border-foreground/25 text-foreground',
+  solid: 'border-transparent bg-foreground text-background',
+  bid: 'border-bid/30 text-bid',
+  ask: 'border-ask/30 text-ask',
+  warn: 'border-warn/35 text-warn',
+}
+export type Tone = keyof typeof TONES
+
+/** A short state or kind, in a hairline capsule. */
+export function Pill({ children, tone = 'muted', className, title }: { children: ReactNode; tone?: Tone; className?: string; title?: string }) {
   return (
-    <div className={cn('flex gap-0.5 overflow-x-auto border-b', className)}>
-      {tabs.map((t) => (
-        <button
-          key={t.id}
-          onClick={() => onChange(t.id)}
-          className={cn('relative whitespace-nowrap px-3 py-2.5 text-sm font-medium transition-colors', value === t.id ? 'text-foreground' : 'text-muted-foreground hover:text-foreground')}
-        >
-          {t.label}
-          {value === t.id && <span className="absolute inset-x-3 -bottom-px h-0.5 rounded-full bg-primary" />}
-        </button>
-      ))}
-    </div>
+    <span title={title} className={cn('inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2 py-[1px] align-middle text-[11px] font-medium leading-[18px]', TONES[tone], className)}>
+      {children}
+    </span>
   )
 }
 
-export function Pill({ children, tone = 'muted', className }: { children: React.ReactNode; tone?: 'muted' | 'primary' | 'bid' | 'ask' | 'warn'; className?: string }) {
-  const tones = {
-    muted: 'border-border bg-muted text-muted-foreground',
-    primary: 'border-primary/30 bg-primary/10 text-primary',
-    bid: 'border-bid/30 bg-bid/10 text-bid',
-    ask: 'border-ask/30 bg-ask/10 text-ask',
-    warn: 'border-warn/30 bg-warn/10 text-warn',
-  }
-  return <span className={cn('inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium', tones[tone], className)}>{children}</span>
-}
-
-/** A label and its value. `wrap` lets a long value (a hash) break across lines instead of truncating. */
-export function Row({ k, children, wrap = false }: { k: string; children: React.ReactNode; wrap?: boolean }) {
+/** A label and its value. `wrap` lets a long value (a hash) break across lines; `hint` explains the label on hover. */
+export function Row({ k, children, wrap = false, hint }: { k: ReactNode; children: ReactNode; wrap?: boolean; hint?: ReactNode }) {
   return (
-    <div className="flex items-start justify-between gap-4 border-b px-4 py-2.5 text-sm last:border-b-0">
-      <span className="shrink-0 text-muted-foreground">{k}</span>
+    <div className="group/row flex items-start justify-between gap-5 border-b border-foreground/[0.07] px-4 py-2.5 text-[13px] last:border-b-0 sm:px-5">
+      {hint ? <Hint text={hint}>{k}</Hint> : <span className="shrink-0 text-muted-foreground">{k}</span>}
       <span className={cn('num min-w-0 text-right', wrap ? 'break-all' : 'truncate')}>{children}</span>
+    </div>
+  )
+}
+
+/** A word with a dotted line under it: what it means, on hover or focus. */
+export function Hint({ children, text }: { children: ReactNode; text: ReactNode }) {
+  return (
+    <Tip text={text} side="top">
+      <span tabIndex={0} className="shrink-0 cursor-help text-muted-foreground underline decoration-foreground/20 decoration-dotted underline-offset-4 outline-offset-4 transition-colors hover:text-foreground">
+        {children}
+      </span>
+    </Tip>
+  )
+}
+
+/** One figure on its own card, for a rail or a strip. */
+export function Figure({ label, value, sub, className, children }: { label: ReactNode; value: ReactNode; sub?: ReactNode; className?: string; children?: ReactNode }) {
+  return (
+    <div onPointerMove={spotlight} className={cn('spot rounded-xl border bg-card px-4 py-4 sm:px-5', className)}>
+      <p className="font-mono text-[10.5px] uppercase tracking-[0.12em] text-muted-foreground">{label}</p>
+      <div className="num mt-2 text-xl font-medium tracking-[-0.02em] sm:text-2xl">{typeof value === 'string' ? <RollingNumber value={value} className="tracking-[-0.02em]" /> : value}</div>
+      {sub && <p className="mt-1 text-xs leading-snug text-muted-foreground">{sub}</p>}
+      {children}
+    </div>
+  )
+}
+
+/** A share of a whole: a hairline track with ink up to it. */
+export function Meter({ value, className, tone = 'bg-foreground' }: { value: number; className?: string; tone?: string }) {
+  return (
+    <span className={cn('block h-[3px] overflow-hidden rounded-full bg-foreground/10', className)}>
+      <span className={cn('block h-full rounded-full transition-[width] duration-700 ease-out-expo', tone)} style={{ width: `${Math.min(100, Math.max(0, value * 100))}%` }} />
+    </span>
+  )
+}
+
+/** Column headings and cells every table shares. */
+export const TH = 'whitespace-nowrap px-3 py-2.5 font-mono text-[10.5px] font-normal uppercase tracking-[0.1em] text-muted-foreground first:pl-4 last:pr-4 sm:first:pl-5 sm:last:pr-5'
+export const TD = 'px-3 py-2.5 first:pl-4 last:pr-4 sm:first:pl-5 sm:last:pr-5'
+
+/** A table that scrolls sideways in its card instead of widening the page. */
+export function Table({ head, children, className }: { head: ReactNode; children: ReactNode; className?: string }) {
+  return (
+    <div className="overflow-x-auto">
+      <table className={cn('num w-full text-[13px]', className)}>
+        <thead>
+          <tr className="border-b text-left">{head}</tr>
+        </thead>
+        <tbody>{children}</tbody>
+      </table>
     </div>
   )
 }
@@ -86,50 +130,10 @@ export function TokenMark({ symbol, size = 36, className }: { symbol: string; si
   return (
     <span
       aria-hidden
-      className={cn(
-        'inline-flex shrink-0 items-center justify-center rounded-full font-semibold',
-        symbol === 'QRDX' ? 'bg-foreground text-background' : 'bg-foreground/10 text-foreground',
-        className
-      )}
+      className={cn('inline-flex shrink-0 items-center justify-center rounded-full font-semibold', symbol === 'QRDX' ? 'bg-foreground text-background' : 'bg-foreground/10 text-foreground', className)}
       style={{ width: size, height: size, fontSize: size * 0.32 }}
     >
       {symbol.replace(/^[qw](?=[A-Z])/, '').slice(0, 3).toUpperCase()}
     </span>
   )
 }
-
-export function fmtNum(v: string | number | null | undefined, max = 4): string {
-  if (v === null || v === undefined || v === '') return '—'
-  const n = Number(v)
-  if (!Number.isFinite(n)) return String(v)
-  const a = Math.abs(n)
-  if (a !== 0 && a < 0.0001) return n.toPrecision(3)
-  return n.toLocaleString('en-US', { maximumFractionDigits: a >= 1000 ? 2 : max })
-}
-
-export function fmtCompact(v: string | number | null | undefined, prefix = ''): string {
-  if (v === null || v === undefined || v === '') return '—'
-  const n = Number(v)
-  if (!Number.isFinite(n)) return '—'
-  const a = Math.abs(n)
-  if (a === 0) return `${prefix}0`
-  if (a >= 1e18) return `${n < 0 ? '-' : ''}${prefix}${a.toExponential(2)}`
-  const [d, s] = a >= 1e15 ? [1e15, 'Q'] : a >= 1e12 ? [1e12, 'T'] : a >= 1e9 ? [1e9, 'B'] : a >= 1e6 ? [1e6, 'M'] : a >= 1e3 ? [1e3, 'K'] : [1, '']
-  return `${n < 0 ? '-' : ''}${prefix}${(a / d).toFixed(a >= 1 ? 2 : 4)}${s}`
-}
-
-export function fmtUsd(v: number | null | undefined): string {
-  if (v === null || v === undefined || !Number.isFinite(v)) return '—'
-  const a = Math.abs(v)
-  if (a >= 1e9) return fmtCompact(v, '$')
-  return `$${v.toLocaleString('en-US', { maximumFractionDigits: a >= 1 ? 2 : a >= 0.01 ? 4 : 8, minimumFractionDigits: a >= 1 ? 2 : 0 })}`
-}
-
-export function fmtPct(v: string | number | null | undefined): string {
-  if (v === null || v === undefined) return '—'
-  const n = Number(v)
-  return `${n > 0 ? '+' : ''}${n.toFixed(2)}%`
-}
-
-export const toneOf = (v: string | number | null | undefined) =>
-  v === null || v === undefined || Number(v) === 0 ? 'text-muted-foreground' : Number(v) > 0 ? 'text-bid' : 'text-ask'

@@ -1,4 +1,5 @@
 import knownAddressesData from './known-addresses.json'
+import { accountId } from './qrdx/account-id'
 
 export interface AddressBadge {
   text: string
@@ -21,25 +22,16 @@ export interface KnownAddress {
 export type KnownAddresses = Record<string, KnownAddress>
 
 const knownAddresses: KnownAddresses = knownAddressesData.addresses as KnownAddresses
+/** By account, so both of an account's addresses find it. */
+let byAccount: Map<string, KnownAddress> | null = null
 
 /**
  * Get metadata for a known address
  */
 export function getKnownAddress(address: string): KnownAddress | null {
-  // Try exact match first
-  if (knownAddresses[address]) {
-    return knownAddresses[address]
-  }
-  
-  // Try case-insensitive match
-  const normalizedAddress = address.toLowerCase()
-  for (const key in knownAddresses) {
-    if (key.toLowerCase() === normalizedAddress) {
-      return knownAddresses[key]
-    }
-  }
-  
-  return null
+  if (!address) return null
+  byAccount ??= new Map(Object.entries(knownAddresses).map(([a, k]) => [accountId(a), k]))
+  return byAccount.get(accountId(address)) ?? null
 }
 
 /**

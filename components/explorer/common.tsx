@@ -1,26 +1,29 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import Link from 'next/link'
-import { AlertCircle, Check, Copy, Inbox, Loader2 } from 'lucide-react'
-import { Card, CardContent } from '@/components/ui/card'
-import { Button } from '@/components/ui/button'
+import { Check, Copy, Star } from 'lucide-react'
+import { CARD, Nothing, PillButton, Shimmer } from '@/components/motion'
 import { ProfileAvatar } from '@/components/profile/ProfileBits'
 import { useProfile } from '@/lib/profiles/client'
 import { formatAddress, formatHash, timeAgo } from '@/lib/format'
+import { toggleStar, usePrivateName, useStarred, type KeptKind } from '@/lib/kept'
 import { getKnownAddress } from '@/lib/known-addresses'
 import { protocolKind } from '@/lib/qrdx/accounts'
-import type { ExplorerTransaction } from '@/lib/qrdx'
+import { cn } from '@/lib/utils'
 import { useChain, useNow } from './ChainProvider'
 
-export function CopyButton({ value, className = '' }: { value: string; className?: string }) {
+/** A link among figures: ink, underlined when pointed at. */
+export const INK = 'text-foreground underline decoration-transparent underline-offset-[3px] transition-colors hover:decoration-foreground/50'
+
+export function CopyButton({ value, label = 'Copy', className = '' }: { value: string; label?: string; className?: string }) {
   const [copied, setCopied] = useState(false)
   return (
-    <Button
-      variant="ghost"
-      size="icon"
-      className={`h-6 w-6 flex-shrink-0 ${className}`}
-      aria-label="Copy to clipboard"
+    <button
+      type="button"
+      aria-label={copied ? 'Copied' : label}
+      title={copied ? 'Copied' : label}
+      className={cn('press inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-foreground/[0.07] hover:text-foreground', className || '-my-1')}
       onClick={(e) => {
         e.preventDefault()
         e.stopPropagation()
@@ -30,11 +33,38 @@ export function CopyButton({ value, className = '' }: { value: string; className
         })
       }}
     >
-      {copied ? <Check className="h-3 w-3 text-green-500" /> : <Copy className="h-3 w-3" />}
-    </Button>
+      {copied ? <Check className="h-3 w-3 text-bid" /> : <Copy className="h-3 w-3" />}
+    </button>
   )
 }
 
+/** Keep something at hand: starred things show in the search, on the home page and under Accounts. */
+export function StarButton({ kind, id, label, compact = false, className }: { kind: KeptKind; id: string; label?: string; /** Only the star, for table rows. */ compact?: boolean; className?: string }) {
+  const on = useStarred(kind, id)
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      title={on ? 'Starred: kept in this browser' : 'Star it: kept in this browser'}
+      aria-label={compact ? (on ? 'Starred' : 'Star it') : undefined}
+      onClick={() => toggleStar({ kind, id, label })}
+      className={cn(
+        'press inline-flex items-center font-medium',
+        compact ? 'h-8 w-8 justify-center rounded-full hover:bg-foreground/10' : 'h-9 gap-2 rounded-full border px-3.5 text-[13px]',
+        on ? 'border-foreground/40' : 'border-foreground/15 text-muted-foreground hover:border-foreground/40 hover:text-foreground',
+        className
+      )}
+    >
+      <Star className={cn('h-3.5 w-3.5 transition-[fill,transform] duration-500 ease-out-expo', on ? 'scale-110 fill-current' : 'fill-transparent')} />
+      {!compact && (on ? 'Starred' : 'Star')}
+    </button>
+  )
+}
+
+/**
+ * An address, by the best name there is for it: the reader's own private name, a known account's name,
+ * the name its owner claimed, else its shortened form. Point at it for a preview (Peek).
+ */
 export function AddressLink({
   address,
   full = false,
@@ -50,31 +80,34 @@ export function AddressLink({
 }) {
   // Hooks first: a claimed name shows wherever the address does (docs/PROFILES.md).
   const profile = useProfile('account', address)
+  const mine = usePrivateName(address)
   if (!address) return <span className="text-muted-foreground">—</span>
   const known = getKnownAddress(address)
   const claimed = !known && !full ? profile?.profile.name : undefined
   const kind = protocolKind(address)
+  const name = mine ?? known?.name ?? claimed
   return (
-    <span className={`inline-flex items-center gap-2 min-w-0 ${className}`}>
+    <span className={cn('inline-flex min-w-0 max-w-full items-center gap-2 align-middle', className)}>
       {avatar && <ProfileAvatar address={address} profile={known ? null : profile} size={20} fallbackImage={known?.image} />}
       <Link
         href={`/address/${address}`}
-        className={`${claimed ? 'font-medium' : 'font-mono'} text-sm text-primary hover:underline truncate`}
-        title={claimed ? `${claimed} (name claimed by the owner)\n${address}` : kind ? `${kind.label}\n${address}` : address}
+        data-peek={`address:${address}`}
+        className={cn(INK, 'truncate', name ? 'font-medium' : 'font-mono text-[0.96em]', mine && 'italic')}
+        aria-label={name ? `${name}, ${address}` : kind ? `${kind.label} ${address}` : undefined}
       >
-        {known ? known.name : claimed ?? (full ? address : formatAddress(address, 8, 6))}
+        {name ?? (full ? address : formatAddress(address, 8, 6))}
       </Link>
-      {copy && <CopyButton value={address} />}
+      {copy && <CopyButton value={address} label="Copy address" />}
     </span>
   )
 }
 
 export function TxLink({ hash, full = false, className = '' }: { hash: string; full?: boolean; className?: string }) {
   // The index reports genesis allocations' hashes as Python bytes reprs ("b'\\xe9…'"): nothing to link to.
-  if (!/^(0x)?[0-9a-fA-F]+$/.test(hash)) return <span className={`font-mono text-sm text-muted-foreground ${className}`}>no hash</span>
+  if (!/^(0x)?[0-9a-fA-F]+$/.test(hash)) return <span className={cn('font-mono text-muted-foreground', className)}>no hash</span>
   return (
-    <Link href={`/tx/${hash}`} className={`font-mono text-sm text-primary hover:underline truncate ${className}`} title={hash}>
-      {full ? hash : formatHash(hash)}
+    <Link href={`/tx/${hash}`} data-peek={`tx:${hash}`} className={cn(INK, 'truncate font-mono text-[0.96em]', className)}>
+      {full ? hash : formatHash(hash, 8, 6)}
     </Link>
   )
 }
@@ -82,8 +115,8 @@ export function TxLink({ hash, full = false, className = '' }: { hash: string; f
 export function BlockLink({ height, className = '' }: { height: number | null | undefined; className?: string }) {
   if (height == null) return <span className="text-muted-foreground">Pending</span>
   return (
-    <Link href={`/block/${height}`} className={`font-mono text-primary hover:underline ${className}`}>
-      #{height.toLocaleString()}
+    <Link href={`/block/${height}`} data-peek={`block:${height}`} className={cn(INK, 'num', className)}>
+      #{height.toLocaleString('en-US')}
     </Link>
   )
 }
@@ -95,7 +128,7 @@ export function BlockLink({ height, className = '' }: { height: number | null | 
 export function TimeAgo({ timestamp, precise = false }: { timestamp: number | null | undefined; precise?: boolean }) {
   const now = useNow(precise ? 250 : 1000)
   return (
-    <span className="num" title={timestamp ? formatPreciseTime(timestamp) : undefined}>
+    <span className="num whitespace-nowrap" title={timestamp ? formatPreciseTime(timestamp) : undefined}>
       {now ? timeAgo(timestamp, now, precise) : '—'}
     </span>
   )
@@ -107,39 +140,26 @@ export function formatPreciseTime(timestampSeconds: number): string {
   return `${d.toLocaleDateString()} ${d.toLocaleTimeString([], { hour12: false })}.${String(d.getMilliseconds()).padStart(3, '0')}`
 }
 
-const KIND_STYLES: Record<ExplorerTransaction['kind'], { label: string; className: string }> = {
-  evm: { label: 'EVM', className: 'bg-primary/10 text-primary border-primary/30' },
-  contract: { label: 'Contract', className: 'bg-primary/10 text-primary border-primary/30' },
-  native: { label: 'Native', className: 'bg-muted text-foreground border-border' },
-  coinbase: { label: 'Reward', className: 'bg-warn/10 text-warn border-warn/30' },
-  genesis: { label: 'Genesis', className: 'bg-muted text-muted-foreground border-border' },
-  exchange: { label: 'Exchange', className: 'bg-bid/10 text-bid border-bid/30' },
-}
-
-export function TxKindBadge({ kind }: { kind: ExplorerTransaction['kind'] }) {
-  const style = KIND_STYLES[kind]
-  return <span className={`px-2 py-0.5 text-xs rounded border whitespace-nowrap ${style.className}`}>{style.label}</span>
-}
-
-export function NetworkModeBadge({ size = 'sm' }: { size?: 'sm' | 'md' }) {
-  const { network } = useChain()
-  const sizing = size === 'md' ? 'px-3 py-1.5 text-sm' : 'px-2 py-1 text-xs'
-  if (network.type === 'testnet') {
-    return <div className={`${sizing} rounded-full bg-yellow-500/20 text-yellow-700 dark:text-yellow-400 border border-yellow-500/30`}>Testnet</div>
-  }
-  if (network.type === 'local') {
-    return <div className={`${sizing} rounded-full bg-signal/15 text-signal border border-signal/30`}>Local Node</div>
-  }
-  return null
+/** The shape of a list on its way. */
+export function RowsLoading({ rows = 8, className }: { rows?: number; className?: string }) {
+  return (
+    <div aria-hidden className={cn('divide-y divide-foreground/[0.07]', className)}>
+      {Array.from({ length: rows }, (_, i) => (
+        <div key={i} className="flex items-center gap-4 px-4 py-3 sm:px-5" style={{ opacity: 1 - (i / rows) * 0.75 }}>
+          <Shimmer className="h-3.5 w-24" />
+          <Shimmer className="h-3.5 flex-1" />
+          <Shimmer className="h-3.5 w-16" />
+        </div>
+      ))}
+    </div>
+  )
 }
 
 export function LoadingState({ label = 'Loading…' }: { label?: string }) {
   return (
-    <div className="flex items-center justify-center min-h-[300px]">
-      <div className="text-center">
-        <Loader2 className="h-8 w-8 animate-spin mx-auto mb-4 text-primary" />
-        <p className="text-muted-foreground">{label}</p>
-      </div>
+    <div role="status" className="flex min-h-[220px] items-center justify-center gap-3 text-[13px] text-muted-foreground">
+      <span className="pulse-dot h-1.5 w-1.5 rounded-full bg-foreground text-foreground" />
+      {label}
     </div>
   )
 }
@@ -147,68 +167,28 @@ export function LoadingState({ label = 'Loading…' }: { label?: string }) {
 export function ErrorState({ title, error, onRetry }: { title: string; error: string; onRetry?: () => void }) {
   const { network } = useChain()
   return (
-    <Card className="border-red-500/50 bg-red-500/10">
-      <CardContent className="pt-6">
-        <div className="flex items-start gap-3">
-          <AlertCircle className="h-8 w-8 text-red-500 flex-shrink-0" />
-          <div className="min-w-0">
-            <h3 className="font-semibold text-lg mb-1">{title}</h3>
-            <p className="text-sm text-muted-foreground break-words">{error}</p>
-            <p className="text-xs text-muted-foreground mt-2">
-              Connected node: <span className="font-mono">{network.nodeApiUrl}</span>
-            </p>
-            {onRetry && (
-              <Button variant="outline" size="sm" className="mt-3" onClick={onRetry}>
-                Retry
-              </Button>
-            )}
-          </div>
-        </div>
-      </CardContent>
-    </Card>
-  )
-}
-
-export function EmptyState({ title, description }: { title: string; description?: string }) {
-  return (
-    <div className="text-center py-12">
-      <Inbox className="h-10 w-10 text-muted-foreground mx-auto mb-3" />
-      <h3 className="font-semibold mb-1">{title}</h3>
-      {description && <p className="text-sm text-muted-foreground max-w-md mx-auto">{description}</p>}
+    <div className={CARD}>
+      <Nothing
+        title={title}
+        action={
+          onRetry && (
+            <PillButton variant="outline" onClick={onRetry}>
+              Try again
+            </PillButton>
+          )
+        }
+      >
+        {error}
+        <span className="mt-2 block font-mono text-[11px]">{network.nodeApiUrl.replace(/^https?:\/\//, '')}</span>
+      </Nothing>
     </div>
   )
 }
 
-export function DetailRow({ label, children }: { label: string; children: React.ReactNode }) {
+export function EmptyState({ title, description, action }: { title: string; description?: ReactNode; action?: ReactNode }) {
   return (
-    <div className="grid grid-cols-1 md:grid-cols-[200px_1fr] gap-1 md:gap-4 py-3 border-b last:border-b-0">
-      <div className="text-sm text-muted-foreground">{label}</div>
-      <div className="min-w-0 break-words text-sm">{children}</div>
-    </div>
-  )
-}
-
-export function StatCard({
-  label,
-  value,
-  hint,
-  icon: Icon,
-}: {
-  label: string
-  value: React.ReactNode
-  hint?: React.ReactNode
-  icon?: React.ComponentType<{ className?: string }>
-}) {
-  return (
-    <Card>
-      <CardContent className="pt-6">
-        <div className="flex items-center justify-between mb-2">
-          <h3 className="text-sm font-medium text-muted-foreground">{label}</h3>
-          {Icon && <Icon className="h-5 w-5 text-primary" />}
-        </div>
-        <div className="text-2xl font-bold truncate">{value}</div>
-        {hint && <div className="text-xs text-muted-foreground mt-1">{hint}</div>}
-      </CardContent>
-    </Card>
+    <Nothing title={title} action={action}>
+      {description}
+    </Nothing>
   )
 }

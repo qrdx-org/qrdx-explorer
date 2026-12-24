@@ -1,8 +1,10 @@
 'use client'
 
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import { Bars, type Bar } from '@/components/charts/Bars'
+import { Shimmer } from '@/components/motion'
 import type { ExplorerBlock } from '@/lib/qrdx'
 import { epochMs, slotStartMs, type SlotClock } from '@/lib/qrdx/consensus'
 import { formatMs } from '@/lib/format'
@@ -13,22 +15,26 @@ import { useLiveBlocks, type ChainStats } from './hooks'
 type SlotState = 'block' | 'missed' | 'current' | 'future' | 'pending'
 
 const SLOT_STYLE: Record<SlotState, string> = {
-  block: 'bg-primary/80 hover:bg-primary',
-  missed: 'bg-ask/70',
-  current: 'bg-primary/30 ring-1 ring-primary animate-pulse',
-  future: 'bg-muted',
-  pending: 'bg-muted-foreground/25',
+  block: 'bg-foreground/75 group-hover/slot:bg-foreground',
+  missed: 'bg-ask/60 group-hover/slot:bg-ask',
+  current: 'bg-foreground/25 ring-1 ring-inset ring-foreground/70',
+  future: 'bg-foreground/[0.05]',
+  pending: 'bg-foreground/[0.14]',
 }
 
+const SLOT_WORDS: Record<Exclude<SlotState, 'block'>, string> = { missed: 'passed without a block', current: 'happening now', future: 'still to come', pending: 'not read yet' }
+
 /**
- * Every slot of the previous and current epoch: a block, a missed slot, or not read yet.
+ * Every slot of the last epochs: a block, a missed slot, or not read yet. Point at one to see when it
+ * was; a block opens.
  * A slot counts as missed only between two consecutive blocks whose headers are both
  * read (block h at slot a, block h+1 at slot b: slots a+1 … b−1 had no block).
  */
-export function SlotMap({ stats, epochs = 2 }: { stats: ChainStats; epochs?: number }) {
+export function SlotMap({ stats, epochs = 2, className }: { stats: ChainStats; epochs?: number; className?: string }) {
   const { clock, currentSlot, currentEpoch } = stats
   const span = clock ? clock.slotsPerEpoch * epochs + 8 : 72
   const { blocks } = useLiveBlocks(span)
+  const [hover, setHover] = useState<number | null>(null)
 
   const rows = useMemo(() => {
     if (!clock || currentSlot == null || currentEpoch == null) return []
@@ -54,49 +60,59 @@ export function SlotMap({ stats, epochs = 2 }: { stats: ChainStats; epochs?: num
     return out
   }, [blocks, clock, currentSlot, currentEpoch, epochs])
 
-  if (!clock) return <p className="py-8 text-center text-sm text-muted-foreground">Reading the chain spec…</p>
+  if (!clock) return <Shimmer className={cn('h-28 w-full', className)} />
+  const at = hover == null ? null : rows.flatMap((r) => r.cells).find((c) => c.slot === hover)
 
   return (
-    <div className="space-y-3">
+    <div className={cn('space-y-3.5', className)} onPointerLeave={() => setHover(null)}>
+      <p className="num h-4 truncate text-xs text-muted-foreground">
+        {at ? (
+          <>
+            <span className="text-foreground">{at.block ? `Block #${at.block.height.toLocaleString('en-US')}` : `Slot ${at.slot.toLocaleString('en-US')}`}</span>{' '}
+            {at.state === 'block' ? `in slot ${at.slot.toLocaleString('en-US')}` : SLOT_WORDS[at.state]} · {new Date(slotStartMs(clock, at.slot)).toLocaleTimeString([], { hour12: false })}
+          </>
+        ) : (
+          `Each square is ${formatMs(clock.slotMs)}: one slot, for one validator to fill`
+        )}
+      </p>
       {rows.map((row) => {
         const produced = row.cells.filter((c) => c.state === 'block').length
         const missedCount = row.cells.filter((c) => c.state === 'missed').length
+        const final = stats.finalizedEpoch != null && row.epoch <= stats.finalizedEpoch
         return (
           <div key={row.epoch}>
-            <div className="mb-1.5 flex items-center justify-between text-[11px] text-muted-foreground">
+            <div className="num mb-1.5 flex items-center justify-between text-[11px] text-muted-foreground">
               <span>
-                Epoch <span className="num text-foreground">{row.epoch.toLocaleString()}</span>
-                {row.epoch === currentEpoch ? ' · current' : ''}
-                {stats.finalizedEpoch != null && row.epoch <= stats.finalizedEpoch ? ' · finalized' : ''}
+                Epoch <span className="text-foreground">{row.epoch.toLocaleString('en-US')}</span>
+                {row.epoch === currentEpoch ? ' · now' : final ? ' · final' : ' · waiting to be final'}
               </span>
-              <span className="num">
-                {produced} blocks{missedCount ? ` · ${missedCount} missed` : ''}
+              <span>
+                {produced} block{produced === 1 ? '' : 's'}
+                {missedCount ? <span className="text-ask"> · {missedCount} missed</span> : ''}
               </span>
             </div>
             <div className="grid gap-[3px]" style={{ gridTemplateColumns: `repeat(${clock.slotsPerEpoch}, minmax(0, 1fr))` }}>
               {row.cells.map((c) => {
-                const title = `Slot ${c.slot.toLocaleString()} · ${new Date(slotStartMs(clock, c.slot)).toLocaleTimeString([], { hour12: false })}.${String(slotStartMs(clock, c.slot) % 1000).padStart(3, '0')}\n${
-                  c.block ? `Block #${c.block.height.toLocaleString()}` : c.state === 'missed' ? 'No block (missed slot)' : c.state === 'future' ? 'Upcoming' : c.state === 'current' ? 'In progress' : 'Not read yet'
-                }`
-                const cell = <span className={cn('block h-5 rounded-[3px] transition-colors sm:h-6', SLOT_STYLE[c.state])} title={title} />
+                const cell = <span className={cn('block h-6 rounded-[3px] transition-colors duration-300 sm:h-7', SLOT_STYLE[c.state])} />
                 return c.block ? (
-                  <Link key={c.slot} href={`/block/${c.block.height}`} aria-label={`Block ${c.block.height}`}>
+                  <Link key={c.slot} href={`/block/${c.block.height}`} aria-label={`Block ${c.block.height}`} onPointerEnter={() => setHover(c.slot)} onFocus={() => setHover(c.slot)} className="group/slot">
                     {cell}
                   </Link>
                 ) : (
-                  <span key={c.slot}>{cell}</span>
+                  <span key={c.slot} onPointerEnter={() => setHover(c.slot)} className="group/slot">
+                    {cell}
+                  </span>
                 )
               })}
             </div>
           </div>
         )
       })}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-[11px] text-muted-foreground">
-        <Legend className="bg-primary/80">block</Legend>
-        <Legend className="bg-ask/70">missed slot</Legend>
-        <Legend className="bg-primary/30 ring-1 ring-primary">current slot</Legend>
-        <Legend className="bg-muted-foreground/25">header not read yet</Legend>
-        <Legend className="bg-muted">upcoming</Legend>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-0.5 text-[11px] text-muted-foreground">
+        <Legend className="bg-foreground/75">Block</Legend>
+        <Legend className="bg-ask/60">Missed</Legend>
+        <Legend className="bg-foreground/25 ring-1 ring-inset ring-foreground/70">Now</Legend>
+        <Legend className="bg-foreground/[0.14]">Not read yet</Legend>
       </div>
     </div>
   )
@@ -119,14 +135,14 @@ export function EpochProgress({ clock, className }: { clock: SlotClock; classNam
   const slot = Math.floor(into / clock.slotMs)
   return (
     <div className={className}>
-      <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-        <div className="h-full rounded-full bg-primary transition-[width] duration-200 ease-linear" style={{ width: `${(into / length) * 100}%` }} />
+      <div className="h-[3px] overflow-hidden rounded-full bg-foreground/10">
+        <div className="h-full rounded-full bg-foreground transition-[width] duration-200 ease-linear" style={{ width: `${(into / length) * 100}%` }} />
       </div>
-      <div className="mt-1 flex justify-between text-[11px] text-muted-foreground">
+      <div className="mt-1.5 flex justify-between text-[11px] text-muted-foreground">
         <span className="num">
-          slot {slot + 1} of {clock.slotsPerEpoch}
+          Slot {slot + 1} of {clock.slotsPerEpoch}
         </span>
-        <span className="num">next epoch in {formatMs(length - into)}</span>
+        <span className="num">Next epoch in {formatMs(length - into)}</span>
       </div>
     </div>
   )
@@ -134,52 +150,47 @@ export function EpochProgress({ clock, className }: { clock: SlotClock; classNam
 
 /** Block times from slots (exact to the slot), one bar per block; missed slots stand out. */
 export function BlockTimeChart({ stats, count = 48, height = 130 }: { stats: ChainStats; count?: number; height?: number }) {
+  const router = useRouter()
   const bars = useMemo<Bar[]>(
     () =>
       stats.intervals.slice(-count).map((i) => ({
         key: i.height,
-        values: [{ value: i.ms, className: i.slots > 1 ? 'fill-ask' : 'fill-[hsl(var(--chart-1))]', label: 'ms' }],
-        tooltip: `#${i.height.toLocaleString()} · ${formatMs(i.ms)} after its parent${i.slots > 1 ? ` · ${i.slots - 1} slot${i.slots > 2 ? 's' : ''} missed` : ''} · slot ${i.block.slot?.toLocaleString()}`,
+        values: [{ value: i.ms, className: i.slots > 1 ? 'bg-ask' : 'bg-foreground/70', label: 'ms' }],
+        tooltip: `Block #${i.height.toLocaleString('en-US')} · ${formatMs(i.ms)} after the one before${i.slots > 1 ? ` · ${i.slots - 1} slot${i.slots > 2 ? 's' : ''} missed` : ''}`,
       })),
     [stats.intervals, count],
   )
-  if (!stats.clock) return <p className="py-10 text-center text-sm text-muted-foreground">Reading the chain spec…</p>
-  if (bars.length < 2) return <p className="py-10 text-center text-sm text-muted-foreground">Reading block headers…</p>
-  return <Bars bars={bars} height={height} unit={`ms (one slot is ${stats.clock.slotMs} ms)`} />
+  if (!stats.clock || bars.length < 2) return <Shimmer className="w-full" style={{ height: height + 24 }} />
+  return <Bars bars={bars} height={height} max={stats.clock.slotMs * 2} caption={`The last ${bars.length} blocks. A bar of ${formatMs(stats.clock.slotMs)} is a block made on time; red ones waited for a missed slot`} onPick={(h) => router.push(`/block/${h}`)} />
 }
 
-/** Finalized → current epoch, as a strip, with the lag in time. */
-export function FinalityStrip({ stats }: { stats: ChainStats }) {
-  const { clock, currentEpoch, finalizedEpoch, finalityLagEpochs } = stats
-  if (!clock || currentEpoch == null || finalizedEpoch == null) return <p className="text-sm text-muted-foreground">Waiting for finality…</p>
-  const shown = 8
+/** The last epochs on their way to final: finished ones solid, waiting ones outlined, the current one filling. */
+export function FinalityStrip({ stats, shown = 8 }: { stats: ChainStats; shown?: number }) {
+  const { clock, currentEpoch, finalizedEpoch, finalityLagEpochs, slotInEpoch } = stats
+  if (!clock || currentEpoch == null || finalizedEpoch == null) return <Shimmer className="h-16 w-full" />
   const first = Math.max(0, currentEpoch - shown + 1)
   return (
     <div>
       <div className="flex gap-1">
         {Array.from({ length: currentEpoch - first + 1 }, (_, i) => first + i).map((e) => {
-          const state = e <= finalizedEpoch ? 'finalized' : e === currentEpoch ? 'current' : 'pending'
+          // A phone has room to name eight of them.
+          const state = e <= finalizedEpoch ? 'final' : e === currentEpoch ? 'now' : 'waiting'
           return (
-            <span
-              key={e}
-              title={`Epoch ${e.toLocaleString()}: ${state === 'finalized' ? 'finalized' : state === 'current' ? 'in progress' : 'awaiting finality'}`}
-              className={cn(
-                'num flex h-8 flex-1 items-center justify-center rounded-md border text-[11px]',
-                state === 'finalized' ? 'border-bid/30 bg-bid/10 text-bid' : state === 'current' ? 'border-primary/40 bg-primary/10 text-primary' : 'border-warn/30 bg-warn/10 text-warn',
-              )}
-            >
-              {e.toLocaleString()}
+            <span key={e} title={`Epoch ${e.toLocaleString('en-US')}: ${state === 'final' ? 'final, it can no longer change' : state === 'now' ? 'being made now' : 'waiting for enough votes'}`} className={cn('min-w-0 flex-1', e <= currentEpoch - 8 && 'hidden sm:block')}>
+              <span className={cn('relative block h-9 overflow-hidden rounded-md border transition-colors duration-700', state === 'final' ? 'border-foreground bg-foreground' : state === 'waiting' ? 'border-dashed border-foreground/35' : 'border-foreground/25')}>
+                {state === 'now' && <span className="absolute inset-y-0 left-0 bg-foreground/20 transition-[width] duration-300 ease-linear" style={{ width: `${(((slotInEpoch ?? 0) + 1) / clock.slotsPerEpoch) * 100}%` }} />}
+              </span>
+              <span className={cn('num mt-1.5 block truncate text-center text-[10.5px]', state === 'final' ? 'text-foreground' : 'text-muted-foreground')}>{e.toLocaleString('en-US')}</span>
             </span>
           )
         })}
       </div>
-      <p className="mt-2 text-xs text-muted-foreground">
-        Finalized through epoch <span className="num text-foreground">{finalizedEpoch.toLocaleString()}</span>
+      <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
+        Solid epochs are final: two thirds of the stake voted for them and they can no longer change.
         {finalityLagEpochs != null && (
           <>
             {' '}
-            · <span className="num text-foreground">{finalityLagEpochs}</span> epoch{finalityLagEpochs === 1 ? '' : 's'} behind the clock (
-            {formatMs(finalityLagEpochs * epochMs(clock))})
+            A block gets there about <span className="num text-foreground">{formatMs(finalityLagEpochs * epochMs(clock))}</span> after it is made.
           </>
         )}
       </p>

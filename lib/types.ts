@@ -8,8 +8,6 @@ export type {
   ValidatorInfo,
 } from './qrdx'
 
-export type { TokenPrice } from './pricing-api'
-
 export interface PnLDataPoint {
   time: number
   value: number

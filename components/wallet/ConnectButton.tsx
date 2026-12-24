@@ -6,6 +6,7 @@ import { QRCodeSVG } from 'qrcode.react'
 import { Check, Copy, LogOut, Puzzle, Smartphone, UserRound, Wallet } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
+import { Menu } from '@/components/motion'
 import { ProfileAvatar } from '@/components/profile/ProfileBits'
 import { useProfile } from '@/lib/profiles/client'
 import { useWallet } from '@/lib/wallet/WalletContext'
@@ -18,7 +19,6 @@ export const WALLET_INSTALL_URL = 'https://wallet.qrdx.org'
 export function ConnectButton({ className }: { className?: string }) {
   const w = useWallet()
   const [dialog, setDialog] = useState(false)
-  const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState<string | null>(null)
   const pq = w.account?.pqAddress ?? null
   const profile = useProfile('account', pq)
@@ -29,7 +29,7 @@ export function ConnectButton({ className }: { className?: string }) {
 
   if (w.status === 'detecting') {
     return (
-      <Button size="sm" variant="outline" disabled className={cn('h-8', className)}>
+      <Button size="sm" variant="outline" disabled aria-label="Wallet" className={cn('h-8', className)}>
         <Wallet className="h-4 w-4" />
       </Button>
     )
@@ -40,7 +40,7 @@ export function ConnectButton({ className }: { className?: string }) {
       <>
         <Button size="sm" variant="outline" onClick={() => setDialog(true)} className={cn('h-8', className)} data-testid="link-wallet">
           <Wallet className="h-4 w-4" />
-          <span className="hidden sm:inline">{w.status === 'connecting' && !w.pairing ? 'Check your wallet…' : 'Link wallet'}</span>
+          <span className="hidden lg:inline">{w.status === 'connecting' && !w.pairing ? 'Check your wallet…' : 'Link wallet'}</span>
         </Button>
         <ConnectDialog open={dialog} onOpenChange={setDialog} />
       </>
@@ -55,62 +55,70 @@ export function ConnectButton({ className }: { className?: string }) {
     setTimeout(() => setCopied(null), 1200)
   }
   return (
-    <div className="relative">
-      <Button size="sm" variant="outline" onClick={() => setOpen((o) => !o)} className={cn('h-8 gap-2 pl-1.5', className)} data-testid="wallet-menu">
-        <ProfileAvatar address={pq} profile={profile} size={20} />
-        <span className="max-w-[9rem] truncate text-xs">{profile?.profile.name ?? formatAddress(pq, 6, 4)}</span>
-        <span className={cn('h-1.5 w-1.5 rounded-full', reachable ? 'bg-bid' : 'bg-muted-foreground')} />
-      </Button>
-      {open && (
+    <Menu
+      align="end"
+      label="Your wallet"
+      className="w-80 p-3 text-sm"
+      trigger={
+        <Button size="sm" variant="outline" className={cn('h-8 gap-2 pl-1.5', className)} data-testid="wallet-menu">
+          <ProfileAvatar address={pq} profile={profile} size={20} className="rounded-full" />
+          <span className="hidden max-w-[9rem] truncate text-xs sm:inline">{profile?.profile.name ?? formatAddress(pq, 6, 4)}</span>
+          <span className={cn('h-1.5 w-1.5 rounded-full', reachable ? 'bg-bid' : 'bg-muted-foreground')} />
+        </Button>
+      }
+    >
+      {(close) => (
         <>
-          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <div className="absolute right-0 z-50 mt-2 w-80 rounded-lg border bg-popover p-3 text-sm shadow-lg">
-            <div className="flex items-center gap-3">
-              <ProfileAvatar address={pq} profile={profile} size={36} />
-              <div className="min-w-0">
-                <div className="truncate font-medium">{profile?.profile.name ?? 'Unclaimed account'}</div>
-                <div className="text-xs text-muted-foreground">
-                  {remote ? (
-                    <>
-                      QRDX Wallet on your phone · <span className={reachable ? 'text-bid' : 'text-warn'}>{reachable ? 'online' : 'app closed'}</span>
-                    </>
-                  ) : (
-                    'QRDX Wallet extension'
-                  )}
-                  {w.chain ? ` · ${w.chain.name}` : ''}
-                </div>
+          <div className="flex items-center gap-3">
+            <ProfileAvatar address={pq} profile={profile} size={36} />
+            <div className="min-w-0">
+              <div className="truncate font-medium">{profile?.profile.name ?? 'Your account'}</div>
+              <div className="text-xs text-muted-foreground">
+                {remote ? (
+                  <>
+                    QRDX Wallet on your phone · <span className={reachable ? 'text-bid' : 'text-warn'}>{reachable ? 'online' : 'app closed'}</span>
+                  </>
+                ) : (
+                  'QRDX Wallet extension'
+                )}
+                {w.chain ? ` · ${w.chain.name}` : ''}
               </div>
             </div>
-            <div className="mt-3 space-y-1.5">
-              {w.accounts.slice(0, 1).flatMap((a) => [
-                { label: 'Post-quantum', value: a.pqAddress },
-                { label: 'EVM', value: a.address },
-              ]).map((r) => (
-                <div key={r.value} className="flex items-center gap-2 rounded-md bg-muted/50 px-2 py-1.5">
-                  <span className="w-20 shrink-0 text-[11px] text-muted-foreground">{r.label}</span>
-                  <Link href={`/address/${r.value}`} onClick={() => setOpen(false)} className="min-w-0 flex-1 truncate font-mono text-xs text-primary hover:underline">
-                    {formatAddress(r.value, 8, 6)}
-                  </Link>
-                  <button className="shrink-0 text-muted-foreground hover:text-foreground" aria-label="Copy address" onClick={() => copy(r.value)}>
-                    {copied === r.value ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                  </button>
-                </div>
-              ))}
-            </div>
-            <div className="mt-3 flex gap-2">
-              <Button size="sm" variant="outline" className="flex-1" asChild>
-                <Link href={`/address/${pq}?profile=edit`} onClick={() => setOpen(false)}>
-                  <UserRound className="h-3.5 w-3.5" /> {profile ? 'Edit profile' : 'Claim profile'}
+          </div>
+          <div className="mt-3 divide-y divide-foreground/[0.07] border-y border-foreground/10">
+            {w.accounts.slice(0, 1).flatMap((a) => [
+              { label: 'Post-quantum', value: a.pqAddress },
+              { label: 'EVM', value: a.address },
+            ]).map((r) => (
+              <div key={r.value} className="flex items-center gap-2 py-2">
+                <span className="w-24 shrink-0 text-xs text-muted-foreground">{r.label}</span>
+                <Link href={`/address/${r.value}`} onClick={close} className="min-w-0 flex-1 truncate font-mono text-xs underline decoration-transparent underline-offset-4 hover:decoration-foreground/50">
+                  {formatAddress(r.value, 8, 6)}
                 </Link>
-              </Button>
-              <Button size="sm" variant="outline" className="flex-1" onClick={() => (setOpen(false), void w.disconnect())}>
-                <LogOut className="h-3.5 w-3.5" /> Unlink
-              </Button>
-            </div>
+                <button className="press flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-foreground/[0.07] hover:text-foreground" aria-label="Copy address" onClick={() => copy(r.value)}>
+                  {copied === r.value ? <Check className="h-3 w-3 text-bid" /> : <Copy className="h-3 w-3" />}
+                </button>
+              </div>
+            ))}
+          </div>
+          <div className="mt-3 flex gap-2">
+            <Button size="sm" className="flex-1" asChild>
+              <Link href={`/address/${pq}`} onClick={close}>
+                Your account
+              </Link>
+            </Button>
+            <Button size="sm" variant="outline" className="flex-1" asChild>
+              <Link href={`/address/${pq}?profile=edit`} onClick={close}>
+                <UserRound className="h-3.5 w-3.5" /> {profile ? 'Profile' : 'Claim profile'}
+              </Link>
+            </Button>
+            <Button size="icon" variant="outline" className="h-8 w-8" aria-label="Unlink wallet" title="Unlink wallet" onClick={() => (close(), void w.disconnect())}>
+              <LogOut className="h-3.5 w-3.5" />
+            </Button>
           </div>
         </>
       )}
-    </div>
+    </Menu>
   )
 }
 
@@ -197,8 +205,8 @@ export function ConnectOptions() {
 
 function Option({ icon, title, detail, onClick, testId }: { icon: React.ReactNode; title: string; detail: string; onClick?: () => void; testId?: string }) {
   return (
-    <button onClick={onClick} data-testid={testId} className="flex w-full items-start gap-3 rounded-lg border p-3 text-left transition-colors hover:bg-accent">
-      <span className="mt-0.5 text-primary">{icon}</span>
+    <button onClick={onClick} data-testid={testId} className="press flex w-full items-start gap-3 rounded-xl border p-3.5 text-left hover:border-foreground/35">
+      <span className="mt-0.5 text-muted-foreground">{icon}</span>
       <span>
         <span className="block text-sm font-medium">{title}</span>
         <span className="block text-xs text-muted-foreground">{detail}</span>

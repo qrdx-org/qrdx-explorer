@@ -17,6 +17,7 @@ export function formatHash(hash: string | null | undefined, startChars = 10, end
 export function timeAgo(timestampSeconds: number | null | undefined, nowMs = Date.now(), precise = false): string {
   if (timestampSeconds == null) return '—'
   const exact = Math.max(0, nowMs / 1000 - timestampSeconds)
+  if (precise && exact < 0.5) return 'now'
   if (precise && exact < 60) return `${exact.toFixed(1)}s ago`
   const diff = Math.floor(exact)
   if (diff < 60) return `${diff}s ago`
@@ -40,8 +41,8 @@ export function formatDuration(seconds: number | null | undefined): string {
   const m = Math.floor(s / 60)
   if (m < 60) return `${m}m ${s % 60}s`
   const h = Math.floor(m / 60)
-  if (h < 24) return `${h}h ${m % 60}m`
-  return `${Math.floor(h / 24)}d ${h % 24}h`
+  if (h < 24) return m % 60 ? `${h}h ${m % 60}m` : `${h}h`
+  return h % 24 ? `${Math.floor(h / 24)}d ${h % 24}h` : `${Math.floor(h / 24)}d`
 }
 
 /** A duration in milliseconds: "250 ms", "1.25 s", "8 s", "4m 16s". */

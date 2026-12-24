@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useState, useSyncExternalStore } from 'react'
-import { getLatestTransactions, getTokens, getUsdPrices, type IndexedTx, type NativeToken, type UsdPrice } from '@/lib/qrdx/indexed'
+import { getLatestTransactions, getMarkets, getTokens, getUsdPrices, type IndexedTx, type NativeToken, type Ticker, type UsdPrice } from '@/lib/qrdx/indexed'
 import { getActiveNetwork } from '@/lib/qrdx'
 
 let tokenList: { node: string; at: number; list: Promise<NativeToken[]> } | null = null
@@ -21,6 +21,39 @@ export function useTokenMap(): Map<string, NativeToken> {
     }
   }, [])
   return map
+}
+
+let marketList: { node: string; at: number; list: Promise<Ticker[]> } | null = null
+
+/** Every spot market's ticker (asked at most every 15 seconds, shared by whatever shows it). */
+export function useSpotMarkets(): Ticker[] | null {
+  const [list, setList] = useState<Ticker[] | null>(null)
+  useEffect(() => {
+    let live = true
+    const load = () => {
+      const node = getActiveNetwork().nodeApiUrl
+      if (!marketList || marketList.node !== node || Date.now() - marketList.at > 14_000) marketList = { node, at: Date.now(), list: getMarkets('spot') }
+      const asked = marketList
+      asked.list.then((l) => live && setList(l)).catch(() => {
+        if (marketList === asked) marketList = null
+        if (live) setList((prev) => prev ?? [])
+      })
+    }
+    load()
+    const t = setInterval(load, 15_000)
+    return () => {
+      live = false
+      clearInterval(t)
+    }
+  }, [])
+  return list
+}
+
+/** The busiest spot market of a token. */
+export function useSpotMarket(address: string): Ticker | null {
+  const a = address.toLowerCase()
+  const mine = (useSpotMarkets() ?? []).filter((m) => m.base.toLowerCase() === a || m.quote.toLowerCase() === a)
+  return mine.sort((x, y) => y.trades_24h - x.trades_24h)[0] ?? null
 }
 
 /** USD prices for assets ("QRDX" or token addresses), refreshed every minute. */

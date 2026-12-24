@@ -3,10 +3,10 @@
 import { useEffect, useState } from 'react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { PenLine, UserRoundCheck } from 'lucide-react'
-import { Button } from '@/components/ui/button'
 import { ProfileEditor } from '@/components/profile/ProfileEditor'
 import type { ProfileKind, PublicProfile } from '@/lib/profiles/claim'
 import { profileNetwork } from '@/lib/profiles/client'
+import { cn } from '@/lib/utils'
 import { useWallet } from '@/lib/wallet/WalletContext'
 
 /**
@@ -45,13 +45,18 @@ export function ProfileButton({
   // Strangers see nothing on a claimed profile; only the owner can change it.
   if (profile && !mine) return (open && <ProfileEditor open={open} onOpenChange={setOpen} kind={kind} subject={subject} signer={signer} label={label} current={profile} />) || null
 
-  const text = mine ? (profile ? 'Edit profile' : kind === 'account' ? 'Claim address' : `Claim ${label}`) : kind === 'account' ? 'Is this you? Claim it' : `Created ${label}? Claim it`
+  const text = mine ? (profile ? 'Edit profile' : 'Add a profile') : kind === 'account' ? 'Is it yours?' : 'Did you make it?'
   return (
     <>
-      <Button size="sm" variant={mine && !profile ? 'default' : 'outline'} onClick={() => setOpen(true)} data-testid="profile-button">
-        {profile ? <PenLine className="h-4 w-4" /> : <UserRoundCheck className="h-4 w-4" />}
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        data-testid="profile-button"
+        className={cn('press inline-flex h-9 items-center gap-2 rounded-full px-4 text-[13px] font-medium', mine && !profile ? 'bg-primary text-primary-foreground' : 'border border-foreground/15 hover:border-foreground/40')}
+      >
+        {profile ? <PenLine className="h-3.5 w-3.5" /> : <UserRoundCheck className="h-3.5 w-3.5" />}
         {text}
-      </Button>
+      </button>
       <ProfileEditor open={open} onOpenChange={setOpen} kind={kind} subject={subject} signer={signer} label={label} current={profile} />
     </>
   )

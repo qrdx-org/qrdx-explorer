@@ -1,11 +1,18 @@
 'use client'
 
+import { LoadingState } from '@/components/explorer/common'
 import { useRouteSegment } from '@/components/explorer/route-segment'
+import { WRAP } from '@/components/motion'
+import { cn } from '@/lib/utils'
 import { BlockView } from './BlockView'
 
 export function BlockRoute() {
   const number = useRouteSegment('/block/')
-  if (!number) return <p className="py-16 text-center text-sm text-muted-foreground">Loading block…</p>
-  // Another block is another page: no state carries over.
-  return <BlockView key={number} number={number} />
+  if (!number)
+    return (
+      <div className={cn(WRAP, 'py-10')}>
+        <LoadingState label="Reading the block" />
+      </div>
+    )
+  return <BlockView number={number} />
 }

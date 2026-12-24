@@ -512,12 +512,16 @@ export interface NodeHealth {
   uptimeSeconds: number | null
   ready: boolean
   readyHeight: number | null
+  /** How the run before this one ended ("crashed", "stopped" …), where the node says. */
+  previousRun: { how: string; detail: string | null; uptimeSeconds: number | null } | null
+  /** Runs that did not end on purpose, over the node's life. */
+  uncleanExits: number | null
 }
 
 export async function getNodeHealth(baseUrl?: string): Promise<NodeHealth> {
   try {
     const [health, ready] = await Promise.all([
-      nodeRequestRaw<{ status: string; version: string; uptime_s: number }>('healthz', { baseUrl, timeoutMs: 6000 }),
+      nodeRequestRaw<{ status: string; version: string; uptime_s: number; unclean_exits?: number; previous_run?: { how?: string; detail?: string | null; uptime_s?: number } | null }>('healthz', { baseUrl, timeoutMs: 6000 }),
       nodeRequestRaw<{ ready: boolean; height: number | null }>('readyz', { baseUrl, timeoutMs: 6000 }).catch(() => null),
     ])
     return {
@@ -526,9 +530,11 @@ export async function getNodeHealth(baseUrl?: string): Promise<NodeHealth> {
       uptimeSeconds: health.data?.uptime_s ?? null,
       ready: !!ready?.data?.ready,
       readyHeight: ready?.data?.height ?? null,
+      previousRun: health.data?.previous_run?.how ? { how: health.data.previous_run.how, detail: health.data.previous_run.detail ?? null, uptimeSeconds: health.data.previous_run.uptime_s ?? null } : null,
+      uncleanExits: health.data?.unclean_exits ?? null,
     }
   } catch {
-    return { online: false, version: null, uptimeSeconds: null, ready: false, readyHeight: null }
+    return { online: false, version: null, uptimeSeconds: null, ready: false, readyHeight: null, previousRun: null, uncleanExits: null }
   }
 }
 
@@ -545,6 +551,14 @@ export interface NodeMetrics {
   uptimeSeconds: number | null
   blocksReceivedFromPeers: number | null
   reorgs: number | null
+  /** Memory in use, bytes. */
+  residentBytes: number | null
+  /** Calls refused for coming too fast. */
+  rateLimited: number | null
+  /** Seconds since the newest block. */
+  tipAgeSeconds: number | null
+  /** The exchanges a validator reads outside prices from, and whether each answers. */
+  priceSources: Array<{ source: string; up: boolean }>
   rpcRequests: Array<{ method: string; count: number; errors: number }>
 }
 
@@ -578,6 +592,10 @@ export async function getNodeMetrics(baseUrl?: string): Promise<NodeMetrics> {
     uptimeSeconds: scalar('qrdx_uptime_seconds'),
     blocksReceivedFromPeers: scalar('qrdx_p2p_blocks_received_total'),
     reorgs: scalar('qrdx_reorgs_total'),
+    residentBytes: scalar('qrdx_process_resident_bytes'),
+    rateLimited: scalar('qrdx_rpc_ratelimited_total'),
+    tipAgeSeconds: scalar('qrdx_tip_age_seconds'),
+    priceSources: samples.filter((x) => x.name === 'qrdx_oracle_feed_source_up').map((x) => ({ source: x.labels.source ?? '', up: x.value === 1 })),
     rpcRequests: Array.from(rpc.values()).sort((a, b) => b.count - a.count),
   }
 }

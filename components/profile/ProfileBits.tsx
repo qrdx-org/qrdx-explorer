@@ -36,7 +36,7 @@ export function ProfileAvatar({
         height={size}
         referrerPolicy="no-referrer"
         onError={() => setBroken(src)}
-        className={cn('shrink-0 rounded-lg bg-muted object-cover', className)}
+        className={cn('shrink-0 rounded-[22%] bg-muted object-cover', className)}
         style={{ width: size, height: size }}
       />
     )
@@ -87,7 +87,7 @@ export function VerifiedMark({ address, label = false, className }: { address: s
   if (!v) return null
   if (!label) {
     return (
-      <span title={`Verified by QRDX. ${v.note}`} className={cn('inline-flex shrink-0 align-middle text-primary', className)}>
+      <span title={`Verified by QRDX. ${v.note}`} className={cn('inline-flex shrink-0 align-middle text-foreground', className)}>
         <BadgeCheck className="h-3.5 w-3.5" aria-label="Verified token" />
       </span>
     )
@@ -95,7 +95,7 @@ export function VerifiedMark({ address, label = false, className }: { address: s
   return (
     <span
       title={v.note}
-      className={cn('inline-flex items-center gap-1 rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary', className)}
+      className={cn('inline-flex items-center gap-1 rounded-full border border-foreground/25 px-2 py-[1px] text-[11px] font-medium leading-[18px]', className)}
     >
       <BadgeCheck className="h-3 w-3" />
       Verified
@@ -110,7 +110,7 @@ export function ImpersonationPill({ token, className }: { token: { token_address
   return (
     <span
       title={`This is not the verified ${v.symbol} (${v.address}). Anyone can deploy a token under any name.`}
-      className={cn('inline-flex items-center gap-1 rounded-full border border-warn/30 bg-warn/10 px-2 py-0.5 text-[11px] font-medium text-warn', className)}
+      className={cn('inline-flex items-center gap-1 rounded-full border border-warn/35 px-2 py-[1px] text-[11px] font-medium leading-[18px] text-warn', className)}
     >
       <TriangleAlert className="h-3 w-3" />
       Not the verified {v.symbol}
@@ -127,10 +127,10 @@ export function ClaimedPill({ kind, className }: { kind: 'account' | 'token'; cl
           ? 'The owner of this address published this profile, signed with its key. Names are not unique or checked.'
           : 'The token’s creator published this, signed with their key. It is not checked by QRDX.'
       }
-      className={cn('inline-flex items-center gap-1 rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary', className)}
+      className={cn('inline-flex items-center gap-1 rounded-full border border-foreground/25 px-2 py-[1px] text-[11px] font-medium leading-[18px]', className)}
     >
       <PenLine className="h-3 w-3" />
-      {kind === 'account' ? 'Claimed by owner' : 'Set by creator'}
+      {kind === 'account' ? 'In its owner’s words' : 'In its creator’s words'}
     </span>
   )
 }
@@ -150,7 +150,7 @@ export function ProfileLinks({ profile, className }: { profile: ProfileFields; c
             href={l.url}
             target="_blank"
             rel="noopener noreferrer nofollow ugc"
-            className="inline-flex items-center gap-1.5 rounded-md border bg-card px-2 py-1 text-xs text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
+            className="press inline-flex h-8 items-center gap-1.5 rounded-full border border-foreground/15 px-3 text-xs text-muted-foreground hover:border-foreground/40 hover:text-foreground"
           >
             <Icon className="h-3.5 w-3.5" />
             {l.label}

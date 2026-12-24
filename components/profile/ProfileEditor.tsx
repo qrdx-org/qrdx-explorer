@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
+import { Collapse } from '@/components/motion'
 import { ConnectOptions } from '@/components/wallet/ConnectButton'
 import { ProfileError, LIMITS, buildClaim, normalizeProfile, profileMessage, type ProfileFields, type ProfileKind, type PublicProfile } from '@/lib/profiles/claim'
 import { profileNetwork, publishProfile } from '@/lib/profiles/client'
@@ -102,7 +103,7 @@ export function ProfileEditor({
 
   return (
     <Dialog open={open} onOpenChange={(o) => !busy && onOpenChange(o)}>
-      <DialogContent className="max-h-[92vh] max-w-lg overflow-y-auto">
+      <DialogContent className="max-h-[calc(100dvh-1.5rem)] max-w-lg overflow-y-auto">
         <DialogTitle>{title}</DialogTitle>
         <DialogDescription>
           {kind === 'account'
@@ -111,14 +112,14 @@ export function ProfileEditor({
         </DialogDescription>
 
         {!network ? (
-          <p className="rounded-md bg-muted p-3 text-sm text-muted-foreground">Profiles exist on mainnet and testnet. Switch the explorer to one of them.</p>
+          <p className="rounded-xl border p-4 text-[13px] leading-relaxed text-muted-foreground">Profiles exist on mainnet and testnet. Switch the explorer to one of them.</p>
         ) : step === 'done' ? (
-          <div className="flex flex-col items-center gap-3 py-6 text-center">
-            <span className="flex h-12 w-12 items-center justify-center rounded-full bg-bid/15 text-bid">
-              <Check className="h-6 w-6" />
+          <div className="rise-in flex flex-col items-center gap-3 py-8 text-center">
+            <span className="flex h-12 w-12 items-center justify-center rounded-full border border-bid/40 text-bid">
+              <Check className="h-5 w-5" />
             </span>
-            <p className="text-sm font-medium">{removed ? 'Profile removed.' : 'Profile published.'}</p>
-            <p className="max-w-xs text-xs text-muted-foreground">
+            <p className="text-xl font-medium tracking-tight">{removed ? 'Profile removed' : 'Published'}</p>
+            <p className="mb-2 max-w-xs text-[13px] leading-relaxed text-muted-foreground">
               {removed ? 'The address shows without a profile again.' : 'It shows here now, and on QRDX Trade within a minute.'}
             </p>
             <Button onClick={() => onOpenChange(false)}>Done</Button>
@@ -132,19 +133,19 @@ export function ProfileEditor({
           </div>
         ) : !owner ? (
           <div className="space-y-3">
-            <div className="rounded-md border border-warn/40 bg-warn/10 p-3 text-sm">
+            <div className="rounded-xl border border-warn/40 p-4 text-[13px] leading-relaxed">
               {kind === 'account' ? 'The linked wallet does not hold this address.' : `Only ${label}’s creator can set its profile.`} It needs{' '}
               <span className="break-all font-mono text-xs">{signer}</span>; the linked account is{' '}
               <span className="break-all font-mono text-xs">{w.account?.pqAddress}</span>.
             </div>
-            <p className="text-xs text-muted-foreground">Switch to that account in QRDX Wallet, or unlink and link the wallet that holds it.</p>
+            <p className="text-[13px] leading-relaxed text-muted-foreground">Switch to that account in QRDX Wallet, or unlink and link the wallet that holds it.</p>
             <Button variant="outline" size="sm" onClick={() => void w.disconnect()}>
               Unlink wallet
             </Button>
           </div>
         ) : (
           <form
-            className="space-y-3"
+            className="space-y-4"
             onSubmit={(e) => {
               e.preventDefault()
               try {
@@ -155,11 +156,11 @@ export function ProfileEditor({
             }}
           >
             {FIELDS.filter((f) => kind === 'account' || !f.accountOnly).map((f) => (
-              <div key={f.key} className={f.key === 'name' || f.key === 'image' ? '' : 'grid grid-cols-[6.5rem_1fr] items-center gap-2'}>
-                <label htmlFor={`pf-${f.key}`} className="text-xs font-medium text-muted-foreground">
+              <div key={f.key} className={f.key === 'name' || f.key === 'image' ? '' : 'grid grid-cols-[5.5rem_1fr] items-center gap-3'}>
+                <label htmlFor={`pf-${f.key}`} className="text-[13px] font-medium">
                   {f.label}
                 </label>
-                <div className={f.key === 'image' ? 'mt-1 flex items-center gap-2' : f.key === 'name' ? 'mt-1' : ''}>
+                <div className={f.key === 'image' ? 'mt-1.5 flex items-center gap-2.5' : f.key === 'name' ? 'mt-1.5' : ''}>
                   {f.key === 'image' && <ImagePreview url={fields.image} />}
                   <Input
                     id={`pf-${f.key}`}
@@ -168,14 +169,13 @@ export function ProfileEditor({
                     disabled={busy}
                     autoComplete="off"
                     onChange={(e) => setFields((p) => ({ ...p, [f.key]: e.target.value }))}
-                    className="h-8 text-sm"
                   />
                 </div>
-                {f.hint && (f.key === 'name' || f.key === 'image') && <p className="mt-1 text-[11px] text-muted-foreground">{f.hint}</p>}
+                {f.hint && (f.key === 'name' || f.key === 'image') && <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">{f.hint}</p>}
               </div>
             ))}
             <div>
-              <label htmlFor="pf-description" className="text-xs font-medium text-muted-foreground">
+              <label htmlFor="pf-description" className="text-[13px] font-medium">
                 {kind === 'account' ? 'Bio' : 'Description'}
               </label>
               <Textarea
@@ -185,26 +185,26 @@ export function ProfileEditor({
                 maxLength={LIMITS.description + 20}
                 rows={3}
                 onChange={(e) => setFields((p) => ({ ...p, description: e.target.value }))}
-                className="mt-1 text-sm"
+                className="mt-1.5"
               />
-              <p className="mt-0.5 text-right text-[11px] text-muted-foreground">
+              <p className="num mt-1 text-right text-xs text-muted-foreground">
                 {[...(fields.description ?? '')].length}/{LIMITS.description}
               </p>
             </div>
 
-            <button type="button" onClick={() => setShowMessage((s) => !s)} className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
-              <ChevronDown className={cn('h-3.5 w-3.5 transition-transform', showMessage && 'rotate-180')} /> What your wallet will sign
-            </button>
-            {showMessage && (
-              <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-2.5 font-mono text-[10.5px] leading-relaxed text-muted-foreground">
-                {preview?.claim ? profileMessage(preview.claim) : preview?.error}
-              </pre>
-            )}
+            <div className="rounded-xl border">
+              <button type="button" aria-expanded={showMessage} onClick={() => setShowMessage((s) => !s)} className="flex w-full items-center justify-between px-4 py-3 text-left text-[13px] text-muted-foreground transition-colors hover:text-foreground">
+                What your wallet will sign <ChevronDown className={cn('h-4 w-4 transition-transform duration-300', showMessage && 'rotate-180')} />
+              </button>
+              <Collapse open={showMessage}>
+                <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all border-t p-4 font-mono text-[11px] leading-relaxed text-muted-foreground">{preview?.claim ? profileMessage(preview.claim) : preview?.error}</pre>
+              </Collapse>
+            </div>
 
-            {(error || (preview?.error && Object.values(fields).some(Boolean))) && <p className="rounded-md bg-ask/10 px-3 py-2 text-xs text-ask">{error ?? preview?.error}</p>}
+            {(error || (preview?.error && Object.values(fields).some(Boolean))) && <p role="alert" className="rounded-xl border border-ask/40 px-4 py-3 text-[13px] text-ask">{error ?? preview?.error}</p>}
 
             <div className="flex items-center gap-2 pt-1">
-              <Button type="submit" disabled={busy || !preview?.claim} className="flex-1" data-testid="publish-profile">
+              <Button type="submit" disabled={busy || !preview?.claim} className="h-11 flex-1" data-testid="publish-profile">
                 {step === 'signing' ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" /> Approve in your wallet…
@@ -220,12 +220,12 @@ export function ProfileEditor({
                 )}
               </Button>
               {current && (
-                <Button type="button" variant="outline" disabled={busy} onClick={() => void run(null)} title="Remove the profile">
+                <Button type="button" variant="outline" disabled={busy} onClick={() => void run(null)} title="Remove the profile" aria-label="Remove the profile" className="h-11 w-11 px-0">
                   <Trash2 className="h-4 w-4" />
                 </Button>
               )}
             </div>
-            <p className="text-[11px] leading-relaxed text-muted-foreground">
+            <p className="text-xs leading-relaxed text-muted-foreground">
               Signed by <span className="font-mono">{formatAddress(signer, 8, 6)}</span>
               {/^0xPQ/i.test(signer) ? ' with its post-quantum key (ML-DSA-65)' : ''}. Anyone can check the signature at the profile service.
             </p>
@@ -241,7 +241,7 @@ function ImagePreview({ url }: { url?: string }) {
   const valid = !!url && /^https:\/\/[^/\s]+\.[^/\s]+\/\S*/i.test(url)
   useEffect(() => setState('idle'), [url])
   return (
-    <span className={cn('flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-md border bg-muted', state === 'bad' && 'border-ask/50')}>
+    <span className={cn('flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full border bg-foreground/[0.04]', state === 'bad' && 'border-ask/50')}>
       {valid && state !== 'bad' && (
         // eslint-disable-next-line @next/next/no-img-element
         <img src={url} alt="" referrerPolicy="no-referrer" className="h-full w-full object-cover" onLoad={() => setState('ok')} onError={() => setState('bad')} />

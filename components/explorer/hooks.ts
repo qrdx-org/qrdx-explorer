@@ -109,8 +109,8 @@ export function useChainStats(window = 64): ChainStats {
   // window 0: the slot clock and finality only, no header reads.
   const a100 = window > 0 && head >= 0 ? anchor(head - 100) : -1
   const a1000 = window > 0 && head >= 1000 ? anchor(head - 1000) : -1
-  // Ahead of the newest blocks in the queue: two reads give the window averages.
-  const anchors = useHeaders([a100, a1000].filter((h) => h > 0), 1)
+  // After the newest blocks in the queue: the lists fill first, the averages a moment later.
+  const anchors = useHeaders([a100, a1000].filter((h) => h > 0), -1)
   const recent = useLiveBlocks(window)
   const headers = useMemo(() => recent.blocks.map((b) => b.block).filter((b): b is ExplorerBlock => !!b), [recent.blocks])
   const headBlock = headers[0] ?? null

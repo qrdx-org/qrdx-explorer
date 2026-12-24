@@ -4,17 +4,22 @@ The block explorer for the QRDX chain: blocks, transactions, accounts, validator
 
 ## What it shows
 
-- **Home**: live height and slot, block time, finality, slots filled, throughput, validators, a slot map of the last two epochs, block times per block (chart), 24-hour activity (chart), every market's last price, change and volume, latest blocks and latest user transactions.
-- **Tokens** (`/tokens`): every native token with its best market, USD price, 24-hour change, 24-hour sparkline, market cap, volume and supply.
-- **Addresses** (`/address/{address}`): a token address is detected (`get_token`) and shown as a **token page**: price chart (candles or line, 5m–1d, with volume), market cap, supply, flags (mintable, freezable), every market and pool it trades in, and recent trades. Any other address is an **account page**: QRDX balance, token holdings valued in USD, 30-day activity chart, full indexed history (filter by kind, validator votes hidden by default), open orders, LP positions, perps account, validator details, and a link to its PnL on QRDX Trade.
-- **Transactions**: hourly activity for the last 24 hours (user transactions against validator votes), activity by type, and the latest indexed transactions. Exchange transactions show their parameters, fills and every account they touched, from the node's index and receipt.
-- **Blocks** (`/blocks`, `/block/{n}`): a live table (pause it to read: four blocks arrive a second) with slot, epoch position, block time and missed slots, finality and transactions; history pages. A block page has its exact slot time, the slots around it, its epoch, finality (with an estimate while pending), its transactions from the index, attestations and the decoded header.
-- **Consensus** (`/consensus`): the slot clock, a slot map of three epochs, block-time distribution, finality, the chain's identity (chain id, genesis, spec hash, fork id), every chain-spec parameter in readable units, the upgrade schedule and protocol features.
-- **Validators** (`/validators`): each validator's weight (own stake plus delegated), stake, delegation, rewards earned, pool and proposals; delegation pools; staking parameters.
-- **Governance** (`/governance`): proposals with their vote against the threshold, the committee, the master controller, parameters as blocks and time, fork approvals, bridged assets.
-- **Network**: node health, build and fork id, interfaces (REST, JSON-RPC, WebSocket/SSE, chain spec, metrics), peers, state roots, RPC traffic.
-- Search (`⌘K` or `/`) for a block, transaction, address or token symbol.
-- **Wallet linking and profiles**: link QRDX Wallet (the browser extension, or the app on a phone by QR code over QRDX Connect, through trade.qrdx.org's relay). Then claim your address by signing a message, and set a display name, image, bio and links (website, X, Telegram, Discord, GitHub). A token's creator can claim the token and set its image, description and links; QRDX Trade and QRDX Wallet show the image. Claimed names show wherever the address appears, marked as claimed by the owner. The explorer never sends transactions. See qrdx-trade [docs/PROFILES.md](https://github.com/qrdx-org/qrdx-trade/blob/main/docs/PROFILES.md).
+- **Home** (`/`): the tape (every slot as it fills), search, what was opened lately, latest blocks and transactions, activity, tokens, finality.
+- **Blocks** (`/blocks`, `/block/{n}`): the tape, dragged back in time or opened at a block; go to a number or a time; a live table that can be paused. A block page has its neighbours (← and →), its exact slot time, how settled it is, its transactions, what the validator signed and the decoded header.
+- **Transactions** (`/transactions`, `/tx/{hash}`): activity by minute and by kind, both clickable; the list, filtered by kind, failures or validators' price votes. A transaction page says what happened in a sentence, draws what moved between accounts, explains a failure in plain words, follows finality, and keeps every field and the node's raw answer below. A hash that is not on the chain yet is waited for.
+- **Accounts** (`/addresses`, `/address/{address}`): accounts active now, the chain's first wallets, the protocol's own. An account page has its worth, activity, holdings, whom it deals with, history (with CSV), NFTs, orders, liquidity, perps positions, and what kind of account it is (validator, sub-account, vault, pool, book, multisig, contract).
+- **Tokens** (`/tokens`, `/address/{token}`): prices, supply and what each issuer can still do; a token page has its chart, trades, a converter, its markets and pools.
+- **Markets** (`/trading`): spot pairs, perpetuals with every price the validators voted and a what-if calculator, traders, vaults, tickers with a name check.
+- **NFTs** (`/nfts`, `/address/{collection}`): collections, items with search, sorting and what is for sale, market events, each NFT's traits and history.
+- **Validators** (`/validators`): the set by weight, how much may go offline, a staking calculator, the staking rules.
+- **Consensus** (`/consensus`): the slot map, block times, finality, a block/epoch/time converter; every chain-spec parameter with search; upgrades.
+- **Governance** (`/governance`, `#proposal-{id}`): proposals with their vote, deadlines and vetoes; the stages at their real lengths; the committee, with a vote to try out.
+- **Bridge** (`/bridge`): how coins cross, a deposit by its number, limits, the quantum emergency switch, attested heads, withdrawals.
+- **Node** (`/network`): live response times, a REST and JSON-RPC console, health, last run, memory, state hashes, traffic, price sources, peers.
+
+Everywhere: search (`⌘K` or `/`), a card on resting the pointer on any address, transaction or block, `J`/`K`/`Enter` through rows, `G` and a letter to a page, `?` for all keys, stars and private names (kept in the browser, per network), tabs in the URL.
+
+**Wallet linking and profiles**: link QRDX Wallet (the browser extension, or the app on a phone by QR code over QRDX Connect, through trade.qrdx.org's relay). Then claim your address by signing a message, and set a display name, image, bio and links (website, X, Telegram, Discord, GitHub). A token's creator can claim the token and set its image, description and links; QRDX Trade and QRDX Wallet show the image. The explorer never sends transactions. See qrdx-trade [docs/PROFILES.md](https://github.com/qrdx-org/qrdx-trade/blob/main/docs/PROFILES.md).
 
 USD prices are reference data from the QRDX Trade API (`/api/v1/prices`, public index or pool route) and are labelled as such. Everything else comes from the node.
 
@@ -82,28 +87,29 @@ The explorer reads the node's REST API (rate-limited per endpoint in `lib/qrdx/c
 | `get_pools`, `get_lp_positions`, `get_spot_orders`, `get_perp_account` | pools and an account's trading state |
 | `get_validators`, `staking_*` | the validator set, weights, delegation pools, staking parameters |
 | `chain_spec` | slot and epoch length, every network parameter, forks |
-| `governance_*`, `bridge_getAssets` | proposals, committee, fork approvals, bridged assets |
+| `governance_*`, `bridge_*` | proposals, committee, fork approvals; bridged assets, deposits, withdrawals, limits |
 
 At 250 ms slots, block times come from slots (genesis + slot × slot length), live lists from the stream, and headers are read only for the rows on screen, paced under the node's per-IP limit. See [docs/NODE_INTEGRATION.md](docs/NODE_INTEGRATION.md#250-ms-slots).
 
 ```text
-app/
-  page.tsx                 home
-  tokens/                  token list
-  address/[address]/       token page or account page
-  transactions/  tx/[hash]/  blocks/  block/[number]/  validators/  network/
-  consensus/  governance/
+app/                       one folder per page; address/, block/ and tx/ are one prerendered page each
 components/
-  address/                 TokenView, AccountView
-  charts/                  PriceChart (lightweight-charts), Bars, Sparkline
-  chrome/                  Logo, SearchDialog, StatusBar
-  explorer/                ChainProvider, hooks, consensus (slot map, block times, finality), live-blocks, HistoryTable, shared UI
-  profile/                 ProfileEditor (claim / edit), ProfileButton, avatars and links
-  tx/                      IndexedTxView (exchange transactions)
+  motion/                  page header, stats, buttons, tabs, segments, sliders, popovers, rising text
+  reactbits/               RubberSegment, SquishSwitch, StatusMark (React Bits; see its README)
+  chrome/                  Logo, SearchDialog, StatusBar, Keys (keyboard and whole-row clicks)
+  explorer/                ChainProvider, hooks, ChainTape, Peek, Story, Settling, HistoryTable, shared UI
+  tx/                      TxPage, Flow (what moved), Details
+  address/  nft/  contract/  profile/
+  markets/  staking/  consensus/  governance/  bridge/  node/
+  charts/                  PriceChart (lightweight-charts), Bars, Sparkline, Trend
   wallet/                  ConnectButton and the link dialog
+lib/
+  nav.ts                   the pages, read by the header, menu, footer, search and keyboard
+  story.ts  flow.ts  ops.ts   a transaction as a sentence, as movements, and its kind
+  kept.ts                  stars, private names and what was opened lately (localStorage, per network)
 lib/qrdx/
   client.ts                networks, transport, rate limits
-  api.ts                   blocks, transactions, addresses
+  api.ts                   blocks, transactions, addresses, node health and metrics
   indexed.ts               transaction index, tokens, markets, USD prices, trade links
   stream.ts                WebSocket / SSE / polling feed
   live.ts                  announced blocks and the headers views read, paced
@@ -112,6 +118,10 @@ lib/connect/               QRDX Connect (identical to qrdx-trade's lib/connect)
 lib/wallet/                the wallet link: extension discovery, phone provider, context
 lib/profiles/              claim format (identical to qrdx-trade relay/src/profile-claim.ts), client
 ```
+
+### Style
+
+The tokens and motion are qrdx.org's (`app/globals.css`): Geist and Geist Mono, Instrument Serif italic for a word or two of a headline, hairline borders, colour only for meaning. Everything that moves shows something that happened, and stops under reduced motion. Words are plain: say what a thing is or does, not what the node calls it, and keep the node's own name within reach.
 
 ## License
 

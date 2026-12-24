@@ -1,339 +1,172 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
-import { ArrowLeftRight, Check, ChevronDown, Crown, Gavel, Landmark, Link2, Scale, Settings2, ShieldCheck, Users, Vote } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import Link from 'next/link'
 import { useChain, useHead } from '@/components/explorer/ChainProvider'
-import { AddressLink, BlockLink } from '@/components/explorer/common'
+import { AddressLink, INK } from '@/components/explorer/common'
 import { usePolled } from '@/components/explorer/hooks'
-import { Panel, Pill, Row, Tabs, Tile, fmtCompact, fmtNum } from '@/components/explorer/ui'
-import { getBridgeAssets, getGovernanceStatus, getProposals, getStakingValidators, type Proposal } from '@/lib/qrdx/consensus'
+import { Panel, Row, fmtCompact } from '@/components/explorer/ui'
+import { Journey } from '@/components/governance/Journey'
+import { ProposalCard } from '@/components/governance/Proposal'
+import { TryVote } from '@/components/governance/TryVote'
+import { Nothing, PageHeader, Segment, Shimmer, Stats, WRAP } from '@/components/motion'
 import { formatDuration } from '@/lib/format'
+import { getGovernanceStatus, getProposals, getStakingValidators } from '@/lib/qrdx/consensus'
 import { cn } from '@/lib/utils'
 
 const FILTERS = [
-  { id: 'all', label: 'All' },
-  { id: 'open', label: 'Open' },
-  { id: 'executed', label: 'Executed' },
-  { id: 'rejected', label: 'Rejected' },
-  { id: 'vetoed', label: 'Vetoed' },
-  { id: 'expired', label: 'Expired' },
+  { value: 'all', label: 'All' },
+  { value: 'open', label: 'Open' },
+  { value: 'executed', label: 'Done' },
+  { value: 'rejected', label: 'Rejected' },
+  { value: 'vetoed', label: 'Vetoed' },
+  { value: 'expired', label: 'Ran out' },
 ] as const
-type Filter = (typeof FILTERS)[number]['id']
+type Filter = (typeof FILTERS)[number]['value']
 
-const ACTIONS: Record<string, string> = {
-  system_spend: 'Treasury spend',
-  freeze_master: 'Freeze master controller',
-  approve_fork: 'Approve fork',
-  list_market: 'List perp market',
-  delist_market: 'Delist perp market',
-  bridge_mint_pause: 'Pause or resume bridge minting',
-  declare_quantum_emergency: 'Declare quantum emergency',
-}
+const POWERS: { title: string; text: string }[] = [
+  { title: 'Spend from the treasury', text: 'Send QRDX from one of the chain’s own wallets.' },
+  { title: 'Approve an upgrade', text: 'Without a vote, a planned change to the rules never starts.' },
+  { title: 'List or close a market', text: 'A perpetual on something outside the chain, priced by the validators.' },
+  { title: 'Pause the bridge', text: 'Stop deposits from being paid out here, and let them go on again.' },
+  { title: 'End the master key', text: 'Take the founding key’s power over the chain’s wallets away early.' },
+  { title: 'Declare a quantum emergency', text: 'Turn off the older kind of key for good, once it can be broken.' },
+]
 
-const STATUS_TONE: Record<string, 'primary' | 'bid' | 'ask' | 'warn' | 'muted'> = {
-  voting: 'primary',
-  passed: 'warn',
-  executed: 'bid',
-  rejected: 'ask',
-  vetoed: 'ask',
-  expired: 'muted',
-}
-
+/** How the chain changes its mind: what is up for a vote, who votes, and what has to happen before anything does. */
 export default function GovernancePage() {
   const head = useHead(1000)
   const { clock } = useChain()
   const [filter, setFilter] = useState<Filter>('all')
   const status = usePolled(() => getGovernanceStatus(), 10_000)
   const proposals = usePolled(() => getProposals(filter === 'all' ? undefined : filter, 200), 10_000, [filter])
-  const bridge = usePolled(() => getBridgeAssets().catch(() => null), 60_000)
-  // The committee is keyed by lower-case address; show each as its validator writes it (0xPQ, checksummed).
+  // The committee is keyed by lower-case address; show each as its validator writes it.
   const validators = usePolled(() => getStakingValidators().catch(() => []), 60_000)
-  const canonical = new Map((validators.data ?? []).map((v) => [v.address.toLowerCase(), v.address]))
+  const canonical = useMemo(() => new Map((validators.data ?? []).map((v) => [v.address.toLowerCase(), v.address])), [validators.data])
   const display = (a: string) => canonical.get(a.toLowerCase()) ?? a
-  // A block a slot (the chain fills nearly every slot): deadlines in time are estimates.
-  const blockMs = clock?.slotMs ?? null
-  /** Blocks from now as time, at the current block rate. */
-  const inBlocks = (blocks: number) => (blockMs ? formatDuration(Math.max(0, (blocks * blockMs) / 1000)) : `${blocks.toLocaleString()} blocks`)
+  // A block in nearly every slot, so a height still to come has a time, give or take.
+  const inBlocks = (blocks: number) => (clock ? formatDuration(Math.max(0, (blocks * clock.slotMs) / 1000)) : `${blocks.toLocaleString('en-US')} blocks`)
 
   const s = status.data
-  const committee = s ? Object.entries(s.committee).sort((a, b) => Number(b[1]) - Number(a[1])) : []
-  const committeeWeight = committee.reduce((sum, [, w]) => sum + Number(w), 0)
   const p = s?.params ?? {}
-
-  if (status.error && !s)
-    return (
-      <div className="mx-auto max-w-7xl px-4 py-8">
-        <h1 className="text-2xl font-semibold tracking-tight">Governance</h1>
-        <Panel className="mt-6" bodyClassName="py-12 text-center text-sm text-muted-foreground">
-          This node does not serve governance_* ({status.error}).
-        </Panel>
-      </div>
-    )
+  const committee = s ? Object.entries(s.committee).sort((a, b) => Number(b[1]) - Number(a[1])) : null
+  const need = (p.GOV_APPROVAL_THRESHOLD_BPS ?? 6667) / 10_000
+  const vetoAt = p.GOV_VETO_THRESHOLD_QRDX ?? 0
+  const master = s?.master_controller
+  const steps = [
+    { id: 'vote', title: 'Vote', blocks: p.GOV_VOTING_PERIOD_BLOCKS ?? 0, text: `A validator proposes, and validators vote with what is staked with them. It passes the moment ${(need * 100).toFixed(1)}% say yes, and fails once that can no longer happen.` },
+    { id: 'wait', title: 'Wait', blocks: p.GOV_TIMELOCK_BLOCKS ?? 0, text: `Nothing happens yet. Anyone can lock QRDX against it: at ${fmtCompact(vetoAt)} it is stopped. Whatever is locked comes back when it is settled.` },
+    { id: 'do', title: 'Carry out', blocks: p.GOV_EXECUTION_WINDOW_BLOCKS ?? 0, text: 'Anyone can now carry it out, with one transaction. If no one does in this time, it is gone.' },
+  ]
 
   return (
-    <div className="mx-auto max-w-7xl space-y-6 px-4 py-8">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Governance</h1>
-        <p className="mt-1 max-w-3xl text-sm text-muted-foreground">
-          Validators propose and vote, weighted by stake; a proposal passes at {p.GOV_APPROVAL_THRESHOLD_BPS ? `${(p.GOV_APPROVAL_THRESHOLD_BPS / 100).toFixed(2)}%` : 'two thirds'} of the committee&apos;s weight. QRDX holders can
-          veto a passed proposal during its timelock by locking QRDX. Deadlines are block heights.
-        </p>
-      </div>
-
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-6">
-        <Tile label="Open proposals" icon={<Vote className="h-4 w-4" />} value={s ? s.open_proposals : '—'} sub="voting or in timelock" />
-        <Tile label="Committee" icon={<Users className="h-4 w-4" />} value={s ? committee.length : '—'} sub={s ? `${fmtCompact(committeeWeight)} QRDX weight` : ''} />
-        <Tile label="Approval" icon={<Scale className="h-4 w-4" />} value={p.GOV_APPROVAL_THRESHOLD_BPS ? `${(p.GOV_APPROVAL_THRESHOLD_BPS / 100).toFixed(2)}%` : '—'} sub="of snapshot weight" />
-        <Tile label="Veto threshold" icon={<Gavel className="h-4 w-4" />} value={p.GOV_VETO_THRESHOLD_QRDX ? fmtCompact(p.GOV_VETO_THRESHOLD_QRDX) : '—'} sub="QRDX locked" />
-        <Tile label="Voting period" icon={<Landmark className="h-4 w-4" />} value={p.GOV_VOTING_PERIOD_BLOCKS ? inBlocks(p.GOV_VOTING_PERIOD_BLOCKS) : '—'} sub={p.GOV_VOTING_PERIOD_BLOCKS ? `${p.GOV_VOTING_PERIOD_BLOCKS.toLocaleString()} blocks` : ''} />
-        <Tile
-          label="Master controller"
-          icon={<Crown className="h-4 w-4" />}
-          value={s ? (s.master_controller.authority ? 'Active' : 'Ended') : '—'}
-          sub={s ? (s.master_controller.authority ? `sunsets at block ${s.master_controller.sunset_height.toLocaleString()}` : s.master_controller.frozen_at != null ? `frozen at ${s.master_controller.frozen_at.toLocaleString()}` : 'past its sunset') : ''}
+    <div>
+      <PageHeader eyebrow="Governance" title={[{ text: 'How the chain' }, { text: 'changes', serif: true }]} text="Validators propose and vote. People who hold QRDX can stop what they pass. Nothing takes effect before there was time to.">
+        <Stats
+          items={[
+            { label: 'Open now', value: s ? s.open_proposals.toLocaleString('en-US') : status.error ? '–' : '…', sub: s?.open_proposals ? 'being voted on, or waiting' : 'nothing is up for a vote' },
+            { label: 'To pass', value: s ? `${(need * 100).toFixed(1)}%` : '…', sub: 'of the staked weight says yes' },
+            { label: 'To stop it', value: s ? fmtCompact(vetoAt) : '…', sub: 'QRDX locked against it' },
+            {
+              label: 'Master key',
+              value: s ? master!.authority ? 'Still on' : 'Off' : '…',
+              sub: s ? (master!.authority ? (head >= 0 && head < master!.sunset_height ? `ends by itself in ${inBlocks(master!.sunset_height - head)}` : `ends at block ${master!.sunset_height.toLocaleString('en-US')}`) : master!.frozen_at != null ? 'ended by a vote' : 'ended by itself') : undefined,
+            },
+          ]}
         />
-      </div>
-
-      <Panel title="Proposals" icon={<Vote className="h-4 w-4" />} right={<Tabs tabs={FILTERS.map((f) => ({ id: f.id, label: f.label }))} value={filter} onChange={setFilter} className="border-b-0" />}>
-        {!proposals.data ? (
-          <p className="py-12 text-center text-sm text-muted-foreground">{proposals.error ?? 'Loading proposals…'}</p>
-        ) : proposals.data.length === 0 ? (
-          <p className="px-4 py-12 text-center text-sm text-muted-foreground">
-            {filter === 'all' ? 'No proposals yet. A committee validator opens one with GOV_PROPOSE: a treasury spend, freezing the master controller, or approving a scheduled fork.' : `No ${filter} proposals.`}
-          </p>
+      </PageHeader>
+      <div className={cn(WRAP, 'space-y-6 py-8')}>
+        {status.error && !s ? (
+          <Panel>
+            <Nothing title="Not known">This network’s node does not answer questions about governance.</Nothing>
+          </Panel>
         ) : (
-          <div className="divide-y">
-            {proposals.data.map((x) => (
-              <ProposalRow key={x.id} proposal={x} head={head} inBlocks={inBlocks} display={display} />
-            ))}
-          </div>
-        )}
-      </Panel>
-
-      <div className="grid gap-6 lg:grid-cols-2">
-        <Panel title="Committee" icon={<ShieldCheck className="h-4 w-4" />} right={<span className="text-xs text-muted-foreground">validators in force at the tip</span>}>
-          {committee.length === 0 ? (
-            <p className="py-10 text-center text-sm text-muted-foreground">{s ? 'No committee.' : 'Loading…'}</p>
-          ) : (
-            committee.map(([address, weight]) => {
-              const share = committeeWeight ? (Number(weight) / committeeWeight) * 100 : 0
-              return (
-                <div key={address} className="flex items-center gap-3 border-b px-4 py-2.5 text-sm last:border-b-0">
-                  <span className="min-w-0 flex-1">
-                    <AddressLink address={display(address)} avatar />
-                  </span>
-                  <span className="num text-right">
-                    {fmtNum(weight, 2)}
-                    <span className="block text-[11px] text-muted-foreground">{share.toFixed(2)}% of the vote</span>
-                  </span>
-                </div>
-              )
-            })
-          )}
-        </Panel>
-
-        <Panel title="Parameters" icon={<Settings2 className="h-4 w-4" />}>
-          {s ? (
-            <>
-              <Row k="Voting period">
-                {p.GOV_VOTING_PERIOD_BLOCKS?.toLocaleString()} blocks · {inBlocks(p.GOV_VOTING_PERIOD_BLOCKS ?? 0)}
-              </Row>
-              <Row k="Timelock">
-                {p.GOV_TIMELOCK_BLOCKS?.toLocaleString()} blocks · {inBlocks(p.GOV_TIMELOCK_BLOCKS ?? 0)}
-              </Row>
-              <Row k="Execution window">
-                {p.GOV_EXECUTION_WINDOW_BLOCKS?.toLocaleString()} blocks · {inBlocks(p.GOV_EXECUTION_WINDOW_BLOCKS ?? 0)}
-              </Row>
-              <Row k="Fork approval lead">
-                {p.GOV_FORK_APPROVAL_LEAD_BLOCKS?.toLocaleString()} blocks · {inBlocks(p.GOV_FORK_APPROVAL_LEAD_BLOCKS ?? 0)}
-              </Row>
-              <Row k="Veto escrow">
-                <span className="font-mono text-xs">{s.veto_escrow}</span>
-              </Row>
-              <Row k="Master controller sunset">
-                block {s.master_controller.sunset_height.toLocaleString()}
-                {head >= 0 && head < s.master_controller.sunset_height ? <span className="text-muted-foreground"> · in {inBlocks(s.master_controller.sunset_height - head)}</span> : null}
-              </Row>
-              {s.master_controller.reason && <Row k="Controller">{s.master_controller.reason}</Row>}
-            </>
-          ) : (
-            <p className="py-10 text-center text-sm text-muted-foreground">Loading…</p>
-          )}
-        </Panel>
-      </div>
-
-      <div className="grid gap-6 lg:grid-cols-2">
-        <Panel title="Fork approvals" icon={<Landmark className="h-4 w-4" />}>
-          {!s ? (
-            <p className="py-10 text-center text-sm text-muted-foreground">Loading…</p>
-          ) : s.scheduled_forks.length === 0 && s.fork_approvals.length === 0 ? (
-            <p className="px-4 py-10 text-center text-sm text-muted-foreground">No forks scheduled in this node&apos;s chain spec, and none approved.</p>
-          ) : (
-            <>
-              {s.scheduled_forks.map((f) => (
-                <Row key={f.name} k={f.name}>
-                  block {f.height.toLocaleString()} · {f.approval?.approved ? 'approved' : `approve by ${f.approval?.approve_by?.toLocaleString() ?? '—'}`}
-                </Row>
-              ))}
-              {s.fork_approvals.map((a) => (
-                <Row key={`${a.fork}:${a.definition_hash}`} k={`${a.fork} (approved)`}>
-                  at block {a.approved_at.toLocaleString()}
-                </Row>
-              ))}
-            </>
-          )}
-        </Panel>
-
-        <Panel title="Bridge" icon={<ArrowLeftRight className="h-4 w-4" />} right={<span className="text-xs text-muted-foreground">bridge_getAssets</span>}>
-          {bridge.loading ? (
-            <p className="py-10 text-center text-sm text-muted-foreground">Loading…</p>
-          ) : !bridge.data ? (
-            <p className="py-10 text-center text-sm text-muted-foreground">This node does not serve bridge_*.</p>
-          ) : bridge.data.length === 0 ? (
-            <p className="px-4 py-10 text-center text-sm text-muted-foreground">No bridged assets on this network. The chain spec&apos;s BRIDGE_ASSETS lists none.</p>
-          ) : (
-            bridge.data.map((a) => (
-              <div key={a.token_address} className="flex items-center justify-between gap-3 border-b px-4 py-2.5 text-sm last:border-b-0">
-                <span>
-                  <span className="font-medium">{a.symbol}</span>
-                  <span className="block text-[11px] text-muted-foreground">
-                    from chain {a.chain} · {String(a.source_token).slice(0, 10)}… · {a.decimals} decimals
-                  </span>
+          <>
+            <Panel
+              title="Proposals"
+              right={
+                <span className="no-bar block max-w-[62vw] overflow-x-auto">
+                  <Segment<Filter> label="Which proposals" size="xs" quiet className="seg-scroll" value={filter} onChange={setFilter} options={FILTERS} />
                 </span>
-                <span className="num text-right">
-                  {fmtNum(a.supply, 4)}
-                  <span className="block text-[11px] text-muted-foreground">supply on QRDX</span>
-                </span>
+              }
+            >
+              {!proposals.data ? (
+                proposals.error ? (
+                  <Nothing title="Could not be read">{proposals.error}</Nothing>
+                ) : (
+                  <div className="space-y-6 p-5">
+                    <Shimmer className="h-10 w-full" />
+                    <Shimmer className="h-10 w-full" />
+                  </div>
+                )
+              ) : !proposals.data.length ? (
+                <Nothing title={filter === 'all' ? 'None yet' : 'None of those'}>{filter === 'all' ? 'The first proposal a validator makes shows here, with its vote as it goes.' : null}</Nothing>
+              ) : (
+                proposals.data.map((x) => <ProposalCard key={x.id} proposal={x} head={head} inBlocks={inBlocks} display={display} vetoAt={vetoAt} />)
+              )}
+            </Panel>
+
+            <Panel title="What a proposal goes through" right="Each as wide as it is long" bodyClassName="p-4 sm:p-6">
+              {s ? <Journey steps={steps.map((x) => ({ ...x, when: inBlocks(x.blocks) }))} /> : <Shimmer className="h-40 w-full" />}
+            </Panel>
+
+            <div className="grid items-start gap-6 lg:grid-cols-2">
+              <div className="space-y-6">
+                <TryVote committee={committee} display={display} need={need} />
+                {s && (
+                  <Panel title="Upgrades waiting for a yes">
+                    {!s.scheduled_forks.length && !s.fork_approvals.length ? (
+                      <Nothing title="None planned">
+                        Planned changes to the rules are listed under{' '}
+                        <Link href="/consensus?tab=upgrades" className={INK}>
+                          Consensus
+                        </Link>
+                        .
+                      </Nothing>
+                    ) : (
+                      <>
+                        {s.scheduled_forks.map((f) => (
+                          <Row key={f.name} k={f.name}>
+                            block {f.height.toLocaleString('en-US')} <span className="text-muted-foreground">({f.approval?.approved ? 'approved' : `needs a yes by ${f.approval?.approve_by?.toLocaleString('en-US') ?? '–'}`})</span>
+                          </Row>
+                        ))}
+                        {s.fork_approvals.map((a) => (
+                          <Row key={`${a.fork}:${a.definition_hash}`} k={a.fork}>
+                            approved in block {a.approved_at.toLocaleString('en-US')}
+                          </Row>
+                        ))}
+                      </>
+                    )}
+                  </Panel>
+                )}
               </div>
-            ))
-          )}
-        </Panel>
+              <div className="space-y-6">
+                <Panel title="What it can do">
+                  {POWERS.map((x) => (
+                    <div key={x.title} className="border-b border-foreground/[0.07] px-4 py-3 text-[13px] last:border-b-0 sm:px-5">
+                      <span className="font-medium">{x.title}</span>
+                      <span className="mt-0.5 block leading-relaxed text-muted-foreground">{x.text}</span>
+                    </div>
+                  ))}
+                </Panel>
+              </div>
+            </div>
+
+            {s && (
+              <Panel title="Small print" bodyClassName="sm:grid sm:grid-cols-2">
+                <Row k="Locked against proposals at">
+                  <AddressLink address={s.veto_escrow} />
+                </Row>
+                <Row k="Upgrades need a yes" hint="Early enough that no short branch can undo it.">
+                  {(p.GOV_FORK_APPROVAL_LEAD_BLOCKS ?? 0).toLocaleString('en-US')} blocks ahead <span className="text-muted-foreground">({inBlocks(p.GOV_FORK_APPROVAL_LEAD_BLOCKS ?? 0)})</span>
+                </Row>
+                <Row k="Votes count">as staked when it was made</Row>
+                <Row k="Master key ends at">block {master!.sunset_height.toLocaleString('en-US')}</Row>
+              </Panel>
+            )}
+          </>
+        )}
       </div>
-    </div>
-  )
-}
-
-function ProposalRow({ proposal: x, head, inBlocks, display }: { proposal: Proposal; head: number; inBlocks: (blocks: number) => string; display: (address: string) => string }) {
-  // /governance#proposal-12 opens that proposal: proposals load in the browser, so the hash can be read up front.
-  const anchor = `proposal-${x.id}`
-  const [open, setOpen] = useState(() => typeof location !== 'undefined' && location.hash === `#${anchor}`)
-  const [copied, setCopied] = useState(false)
-  const row = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (location.hash === `#${anchor}`) row.current?.scrollIntoView({ block: 'start' })
-  }, [anchor])
-  const copyLink = () => {
-    void navigator.clipboard?.writeText(`${location.origin}${location.pathname}#${anchor}`)
-    history.replaceState(null, '', `#${anchor}`)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1500)
-  }
-  const total = Number(x.total_weight) || 0
-  const yes = total ? (Number(x.yes) / total) * 100 : 0
-  const no = total ? (Number(x.no) / total) * 100 : 0
-  const threshold = x.threshold_bps / 100
-  const deadline =
-    x.status === 'voting' ? { label: 'voting ends', at: x.voting_ends } : x.status === 'passed' && x.timelock_ends != null ? (head < x.timelock_ends ? { label: 'timelock ends', at: x.timelock_ends } : { label: 'execute by', at: x.execute_by ?? 0 }) : null
-  return (
-    <div ref={row} id={anchor} className="scroll-mt-20 text-sm">
-      <button onClick={() => setOpen((o) => !o)} className="flex w-full items-start gap-3 px-4 py-3 text-left hover:bg-accent/40">
-        <span className="num mt-0.5 w-10 shrink-0 text-muted-foreground">#{x.id}</span>
-        <span className="min-w-0 flex-1">
-          <span className="flex flex-wrap items-center gap-2">
-            <span className="font-medium">{ACTIONS[x.action] ?? x.action}</span>
-            <Pill tone={STATUS_TONE[x.status] ?? 'muted'}>{x.status}</Pill>
-            {deadline && head >= 0 && (
-              <span className="num text-xs text-muted-foreground">
-                {deadline.label} at {deadline.at.toLocaleString()}
-                {deadline.at > head ? ` · in ${inBlocks(deadline.at - head)}` : ''}
-              </span>
-            )}
-          </span>
-          {x.memo && <span className="mt-0.5 block truncate text-xs text-muted-foreground">{x.memo}</span>}
-          <span className="relative mt-2 block h-2 overflow-hidden rounded-full bg-muted">
-            <span className="absolute inset-y-0 left-0 bg-bid" style={{ width: `${yes}%` }} />
-            <span className="absolute inset-y-0 bg-ask" style={{ left: `${yes}%`, width: `${no}%` }} />
-            <span className="absolute inset-y-0 w-px bg-foreground" style={{ left: `${threshold}%` }} title={`Passes at ${threshold.toFixed(2)}%`} />
-          </span>
-          <span className="num mt-1 flex justify-between text-[11px] text-muted-foreground">
-            <span>
-              yes {yes.toFixed(2)}% · no {no.toFixed(2)}% · {Object.keys(x.votes).length}/{Object.keys(x.weights).length} voted
-            </span>
-            <span>{Number(x.veto_total) > 0 ? `${fmtCompact(x.veto_total)} QRDX vetoing` : `needs ${threshold.toFixed(2)}%`}</span>
-          </span>
-        </span>
-        <ChevronDown className={cn('mt-1 h-4 w-4 shrink-0 text-muted-foreground transition-transform', open && 'rotate-180')} />
-      </button>
-      {open && (
-        <div className="grid gap-4 border-t bg-muted/20 px-4 py-3 md:grid-cols-2">
-          <div>
-            <p className="mb-1 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-              Proposal
-              <button type="button" onClick={copyLink} className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] normal-case tracking-normal hover:bg-accent">
-                {copied ? <Check className="h-3 w-3" /> : <Link2 className="h-3 w-3" />} {copied ? 'Link copied' : 'Copy link'}
-              </button>
-            </p>
-            <Line k="Proposer">
-              <AddressLink address={display(x.proposer)} />
-            </Line>
-            <Line k="Created">
-              <BlockLink height={x.created_at} />
-            </Line>
-            <Line k="Voting ends">
-              <BlockLink height={x.voting_ends} />
-            </Line>
-            {x.passed_at != null && (
-              <Line k="Passed">
-                <BlockLink height={x.passed_at} />
-              </Line>
-            )}
-            {x.timelock_ends != null && (
-              <Line k="Timelock ends">
-                <BlockLink height={x.timelock_ends} />
-              </Line>
-            )}
-            {x.execute_by != null && (
-              <Line k="Execute by">
-                <BlockLink height={x.execute_by} />
-              </Line>
-            )}
-            {x.resolved_at != null && (
-              <Line k="Resolved">
-                <BlockLink height={x.resolved_at} />
-              </Line>
-            )}
-            <p className="mb-1 mt-3 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Parameters</p>
-            <pre className="overflow-x-auto rounded-md border bg-card p-2 text-[11px]">{JSON.stringify(x.params, null, 2)}</pre>
-          </div>
-          <div>
-            <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Votes (weight snapshot at creation)</p>
-            {Object.entries(x.weights).map(([a, w]) => (
-              <Line key={a} k={<AddressLink address={display(a)} />}>
-                <span className={cn(x.votes[a] === 'yes' ? 'text-bid' : x.votes[a] === 'no' ? 'text-ask' : 'text-muted-foreground')}>{x.votes[a] ?? 'not voted'}</span> · {fmtNum(w, 2)}
-              </Line>
-            ))}
-            {Object.keys(x.vetoes).length > 0 && (
-              <>
-                <p className="mb-1 mt-3 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Vetoes</p>
-                {Object.entries(x.vetoes).map(([a, v]) => (
-                  <Line key={a} k={<AddressLink address={a} />}>
-                    {fmtNum(v, 4)} QRDX
-                  </Line>
-                ))}
-              </>
-            )}
-          </div>
-        </div>
-      )}
-    </div>
-  )
-}
-
-function Line({ k, children }: { k: React.ReactNode; children: React.ReactNode }) {
-  return (
-    <div className="flex items-center justify-between gap-3 py-1 text-xs">
-      <span className="min-w-0 truncate text-muted-foreground">{k}</span>
-      <span className="num shrink-0">{children}</span>
     </div>
   )
 }

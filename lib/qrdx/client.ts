@@ -25,6 +25,8 @@ export interface NetworkConfig {
   tradeApiUrl: string | null
   /** The trading site's base URL, for "Trade" links. */
   tradeUrl: string | null
+  /** The contract NFTs are listed and sold through (qrdx-trade lib/config.ts nftMarket); null where there is none. */
+  nftMarket: string | null
 }
 
 const DEFAULT_NODE_URL = 'http://127.0.0.1:3007'
@@ -40,6 +42,7 @@ export const DEFAULT_NETWORKS: Record<NetworkType, NetworkConfig> = {
     chainId: 1337,
     tradeApiUrl: `${TRADE_URL}/api/v1`,
     tradeUrl: TRADE_URL,
+    nftMarket: null,
   },
   testnet: {
     type: 'testnet',
@@ -49,6 +52,7 @@ export const DEFAULT_NETWORKS: Record<NetworkType, NetworkConfig> = {
     chainId: 7620,
     tradeApiUrl: `${TRADE_URL}/api/v1-test`,
     tradeUrl: TRADE_URL,
+    nftMarket: '0x541738da89ae41bfb0b139bd5ac66d4306a0a40e',
   },
   local: {
     type: 'local',
@@ -58,6 +62,7 @@ export const DEFAULT_NETWORKS: Record<NetworkType, NetworkConfig> = {
     chainId: 9999,
     tradeApiUrl: process.env.NEXT_PUBLIC_QRDX_TRADE_LOCAL_API || 'http://127.0.0.1:3100/api/v1-test',
     tradeUrl: process.env.NEXT_PUBLIC_QRDX_TRADE_LOCAL_URL || 'http://127.0.0.1:3100',
+    nftMarket: null,
   },
 }
 
@@ -105,6 +110,7 @@ export function normalizeNetworkConfig(config: Partial<NetworkConfig> & { nodeAp
     rpcUrl: rpcUrl && rpcUrl !== nodeApiUrl ? rpcUrl : `${nodeApiUrl}/rpc`,
     tradeApiUrl: config.tradeApiUrl ?? defaults.tradeApiUrl,
     tradeUrl: config.tradeUrl ?? defaults.tradeUrl,
+    nftMarket: defaults.nftMarket,
   }
 }
 

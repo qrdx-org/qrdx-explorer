@@ -39,7 +39,7 @@ Everything runs in the browser against the node the user selects in the network 
 | `GET /healthz`, `GET /readyz`, `GET /metrics` | Liveness, readiness, finality/peers/mempool gauges, RPC counters |
 | `WS /ws`, `GET /stream` (SSE) | Realtime `hello` / `block` (height, hash, node time, finalized epoch) / `reorg` / `ping` frames (requires `QRDX_ENABLE_STREAMING=1`) |
 | `POST /rpc` | `eth_chainId`, `web3_clientVersion`, `eth_getTransactionCount`, `eth_getCode`, `eth_getTransactionByHash`, `eth_getTransactionReceipt`, `eth_sendRawTransaction` (requires `QRDX_RPC_ENABLED=true`) |
-| `POST /rpc` (always on) | `staking_getValidators`, `staking_getPools`, `staking_getParams`; `governance_getStatus`, `governance_getProposals`; `bridge_getAssets` |
+| `POST /rpc` (always on) | `staking_getValidators`, `staking_getPools`, `staking_getParams`; `governance_getStatus`, `governance_getProposals`; `bridge_getAssets`, `bridge_getDeposit`, `bridge_getWithdrawals`, `bridge_getHeads`, `bridge_getGuardrails`, `bridge_getDoomsday` |
 
 ## 250 ms slots
 

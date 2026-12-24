@@ -1,13 +1,13 @@
 'use client'
 
-import { useEffect, useState } from 'react'
-import { BadgeCheck, Code2, ExternalLink, FileCode2, Play } from 'lucide-react'
-import { AddressLink, BlockLink, CopyButton, TxLink } from '@/components/explorer/common'
-import { Panel, Pill, Row } from '@/components/explorer/ui'
+import { useEffect, useMemo, useState } from 'react'
+import { ArrowUpRight, BadgeCheck, Loader2, Play } from 'lucide-react'
+import { AddressLink, BlockLink, CopyButton, INK, TxLink } from '@/components/explorer/common'
+import { Panel, Pill, Row, fmtNum } from '@/components/explorer/ui'
+import { Disclosure, Nothing, Shimmer } from '@/components/motion'
 import { getContractInfo, getContractLogs, readCall, type ContractInfo, type DecodedLog } from '@/lib/qrdx/contracts'
 import { getAddressHistory, type IndexedTx } from '@/lib/qrdx/indexed'
-import { fmtNum } from '@/components/explorer/ui'
-
+import { cn } from '@/lib/utils'
 
 /**
  * An EVM contract without its source: what it is (code, standards, a known contract by its code
@@ -18,7 +18,8 @@ export function ContractPanel({ address }: { address: string }) {
   const [creation, setCreation] = useState<IndexedTx | null>(null)
   const [logs, setLogs] = useState<DecodedLog[] | null>(null)
   const [logError, setLogError] = useState<string | null>(null)
-  const [showCode, setShowCode] = useState(false)
+  const [only, setOnly] = useState<string | null>(null)
+  const [limit, setLimit] = useState(20)
 
   useEffect(() => {
     let live = true
@@ -44,151 +45,225 @@ export function ContractPanel({ address }: { address: string }) {
     }
   }, [address])
 
-  if (info === undefined) return <p className="py-10 text-center text-sm text-muted-foreground">Reading the contract…</p>
-  if (info === null) return <p className="py-10 text-center text-sm text-muted-foreground">No contract code at this address.</p>
+  const names = useMemo(() => {
+    const m = new Map<string, number>()
+    for (const l of logs ?? []) m.set(l.name ?? 'Others', (m.get(l.name ?? 'Others') ?? 0) + 1)
+    return [...m.entries()].sort((a, b) => b[1] - a[1])
+  }, [logs])
+  const shown = (logs ?? []).filter((l) => !only || (l.name ?? 'Others') === only)
+
+  if (info === undefined) return <Shimmer className="h-72 w-full rounded-xl" />
+  if (info === null)
+    return (
+      <Panel>
+        <Nothing title="No contract here">This address has no code.</Nothing>
+      </Panel>
+    )
 
   return (
-    <div className="space-y-4 p-4">
-      {info.known && (
-        <div className="flex items-start gap-2 rounded-lg border border-primary/30 bg-primary/5 p-3 text-sm">
-          <BadgeCheck className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
-          <div>
-            <div className="font-medium">{info.known.name}</div>
-            <div className="text-xs text-muted-foreground">{info.known.description} Recognised by its code, which matches the published build exactly.</div>
-            <a href={info.known.source} target="_blank" rel="noreferrer noopener" className="mt-1 inline-flex items-center gap-1 text-xs text-primary hover:underline">
-              Source <ExternalLink className="h-3 w-3" />
-            </a>
-          </div>
-        </div>
-      )}
-      <Panel title="Contract" icon={<FileCode2 className="h-4 w-4" />}>
-        <Row k="Standards">
-          {info.interfaces.length ? (
-            <span className="inline-flex flex-wrap justify-end gap-1">
-              {info.interfaces.map((i) => (
-                <Pill key={i} tone="primary">
-                  {i}
-                </Pill>
-              ))}
-            </span>
-          ) : (
-            'None detected'
+    <div className="grid items-start gap-6 lg:grid-cols-2">
+      <div className="space-y-6">
+        <Panel title="What it is">
+          {info.known && (
+            <div className="flex items-start gap-3 border-b px-4 py-4 text-[13px] sm:px-5">
+              <BadgeCheck className="mt-0.5 h-4 w-4 shrink-0" />
+              <div className="leading-relaxed">
+                <p className="font-medium">{info.known.name}</p>
+                <p className="mt-0.5 text-muted-foreground">{info.known.description} Its code matches the published build exactly.</p>
+                <a href={info.known.source} target="_blank" rel="noreferrer noopener" className={cn(INK, 'mt-1.5 inline-flex items-center gap-1')}>
+                  Read its source <ArrowUpRight className="h-3.5 w-3.5" />
+                </a>
+              </div>
+            </div>
           )}
-        </Row>
-        {info.erc20 && (
-          <>
-            <Row k="Token">{`${info.erc20.name ?? '—'} (${info.erc20.symbol ?? '—'})`}</Row>
-            <Row k="Total supply">{info.erc20.decimals != null && info.erc20.totalSupply ? `${fmtNum(Number(info.erc20.totalSupply) / 10 ** info.erc20.decimals, 4)} ${info.erc20.symbol ?? ''}` : '—'}</Row>
-          </>
-        )}
-        <Row k="Code size">{`${info.size.toLocaleString()} bytes`}</Row>
-        <Row k="Code hash">
-          <span className="inline-flex items-center gap-1.5 font-mono text-xs">
-            {info.codeHash.slice(0, 18)}…{info.codeHash.slice(-6)} <CopyButton value={info.codeHash} />
-          </span>
-        </Row>
-        <Row k="Created by">{creation ? <AddressLink address={creation.sender} /> : 'Not in the index'}</Row>
-        {creation && (
-          <Row k="Creation">
-            <span className="inline-flex items-center gap-2">
-              <TxLink hash={creation.tx_hash} /> in <BlockLink height={creation.block_height} />
+          <Row k="Works like">
+            {info.interfaces.length ? (
+              <span className="inline-flex flex-wrap justify-end gap-1">
+                {info.interfaces.map((i) => (
+                  <Pill key={i}>{i}</Pill>
+                ))}
+              </span>
+            ) : (
+              'No standard it answers to'
+            )}
+          </Row>
+          {info.erc20 && (
+            <>
+              <Row k="Token">{`${info.erc20.name ?? '—'} (${info.erc20.symbol ?? '—'})`}</Row>
+              <Row k="Supply">{info.erc20.decimals != null && info.erc20.totalSupply ? `${fmtNum(Number(info.erc20.totalSupply) / 10 ** info.erc20.decimals, 4)} ${info.erc20.symbol ?? ''}` : '—'}</Row>
+            </>
+          )}
+          <Row k="Made by">{creation ? <AddressLink address={creation.sender} /> : 'Not on record'}</Row>
+          {creation && (
+            <Row k="Made in">
+              <TxLink hash={creation.tx_hash} /> <span className="text-muted-foreground">in</span> <BlockLink height={creation.block_height} />
+            </Row>
+          )}
+          <Row k="Size">{`${info.size.toLocaleString('en-US')} bytes`}</Row>
+          <Row k="Code hash" hint="A fingerprint of its code: two contracts with the same one behave the same.">
+            <span className="inline-flex items-center gap-1 font-mono text-xs">
+              {info.codeHash.slice(0, 12)}…{info.codeHash.slice(-6)} <CopyButton value={info.codeHash} />
             </span>
           </Row>
-        )}
-        <Row k="Source">{info.known ? 'Published (see above)' : 'Not verified: the explorer has no source for this code'}</Row>
-      </Panel>
+          {!info.known && <Row k="Source">Not known to the explorer</Row>}
+        </Panel>
+        <ReadContract address={address} info={info} />
+        <Disclosure card title="Its code" summary={`${info.size.toLocaleString('en-US')} bytes`}>
+          <div className="relative">
+            <CopyButton value={info.code} label="Copy the code" className="absolute right-3 top-3 bg-card" />
+            <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-all p-4 pr-12 font-mono text-[11px] leading-relaxed text-muted-foreground">{info.code}</pre>
+          </div>
+        </Disclosure>
+      </div>
 
-      <Panel title={`Events${logs ? ` (${logs.length.toLocaleString()})` : ''}`} icon={<Code2 className="h-4 w-4" />} right={<span className="text-xs text-muted-foreground">last 200,000 blocks</span>}>
+      <Panel title="Events" right="the last 200,000 blocks">
         {!logs ? (
-          <p className="py-8 text-center text-sm text-muted-foreground">Loading events…</p>
-        ) : logs.length === 0 ? (
-          <p className="py-8 text-center text-sm text-muted-foreground">{logError ?? 'No events in this range.'}</p>
+          <div className="space-y-4 p-5">
+            {[96, 88, 92, 80].map((w) => (
+              <Shimmer key={w} className="h-7" style={{ width: `${w}%` }} />
+            ))}
+          </div>
+        ) : !logs.length ? (
+          <Nothing title={logError ? 'They could not be read' : 'None'}>{logError ?? 'It has not announced anything lately.'}</Nothing>
         ) : (
-          <div className="divide-y">
-            {logs.slice(0, 100).map((l) => (
-              <div key={`${l.tx}:${l.index}`} className="px-4 py-2.5 text-xs">
+          <>
+            {names.length > 1 && (
+              <div className="flex flex-wrap gap-1.5 border-b px-4 py-3 sm:px-5">
+                {names.map(([k, n]) => (
+                  <button key={k} type="button" aria-pressed={only === k} onClick={() => setOnly(only === k ? null : k)} className={cn('press num rounded-full border px-2.5 py-0.5 text-xs', only === k ? 'border-foreground bg-foreground text-background' : 'border-foreground/15 hover:border-foreground/40')}>
+                    {k} <span className="opacity-60">{n}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            {shown.slice(0, limit).map((l) => (
+              <div key={`${l.tx}:${l.index}`} data-row={`/tx/${l.tx}`} className="border-b border-foreground/[0.07] px-4 py-3 text-[13px] transition-colors last:border-b-0 sm:px-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-medium">{l.name ?? <span className="font-mono text-muted-foreground">{l.raw.topics[0]?.slice(0, 18)}…</span>}</span>
-                  <span className="inline-flex items-center gap-2 text-muted-foreground">
-                    <TxLink hash={l.tx} /> <BlockLink height={l.block} />
+                  <span className="font-medium">{l.name ?? <span className="font-mono text-xs text-muted-foreground">{l.raw.topics[0]?.slice(0, 18)}…</span>}</span>
+                  <span className="text-xs text-muted-foreground">
+                    <BlockLink height={l.block} />
                   </span>
                 </div>
                 {l.args.length > 0 ? (
-                  <div className="mt-1 grid gap-x-4 gap-y-0.5 sm:grid-cols-2">
+                  <dl className="mt-1.5 grid gap-x-5 gap-y-1 text-xs sm:grid-cols-2">
                     {l.args.map((a) => (
-                      <div key={a.name} className="flex min-w-0 gap-2">
-                        <span className="shrink-0 text-muted-foreground">{a.name}</span>
-                        <span className="min-w-0 truncate font-mono">{a.kind === 'address' ? <AddressLink address={a.value} /> : a.value}</span>
+                      <div key={a.name} className="flex min-w-0 justify-between gap-2 sm:justify-start">
+                        <dt className="shrink-0 text-muted-foreground">{a.name}</dt>
+                        <dd className="min-w-0 truncate">{a.kind === 'address' ? <AddressLink address={a.value} /> : <span className="num">{a.value}</span>}</dd>
                       </div>
                     ))}
-                  </div>
+                  </dl>
                 ) : (
-                  <div className="mt-1 break-all font-mono text-[11px] text-muted-foreground">
+                  <p className="mt-1.5 break-all font-mono text-[11px] text-muted-foreground">
                     {l.raw.topics.slice(1).join(' ')} {l.raw.data !== '0x' ? l.raw.data : ''}
-                  </div>
+                  </p>
                 )}
               </div>
             ))}
-          </div>
-        )}
-      </Panel>
-
-      <ReadContract address={address} />
-
-      <Panel title="Bytecode" right={<button onClick={() => setShowCode(!showCode)} className="text-xs text-primary hover:underline">{showCode ? 'Hide' : 'Show'}</button>}>
-        {showCode && (
-          <div className="p-4">
-            <div className="mb-2 flex justify-end">
-              <CopyButton value={info.code} />
-            </div>
-            <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-md border bg-muted/40 p-3 font-mono text-[11px]">{info.code}</pre>
-          </div>
+            {shown.length > limit && (
+              <button type="button" onClick={() => setLimit((n) => n + 40)} className="w-full border-t py-3 text-[13px] text-muted-foreground transition-colors hover:bg-foreground/[0.04] hover:text-foreground">
+                Show more ({(shown.length - limit).toLocaleString('en-US')} left)
+              </button>
+            )}
+          </>
         )}
       </Panel>
     </div>
   )
 }
 
-function ReadContract({ address }: { address: string }) {
-  const [signature, setSignature] = useState('')
-  const [args, setArgs] = useState('')
-  const [out, setOut] = useState<{ data?: string; words?: string[]; error?: string } | null>(null)
-  const run = async () => {
+const READS: Record<string, string[]> = {
+  'ERC-20': ['balanceOf(address)', 'allowance(address,address)', 'totalSupply()'],
+  'ERC-721': ['ownerOf(uint256)', 'balanceOf(address)', 'tokenURI(uint256)'],
+  'ERC-1155': ['balanceOf(address,uint256)', 'uri(uint256)'],
+}
+
+/** Ask a contract a question by its function's signature. Nothing is signed or paid. */
+function ReadContract({ address, info }: { address: string; info: ContractInfo }) {
+  const offers = useMemo(() => [...new Set([...info.interfaces.flatMap((i) => READS[i] ?? []), 'owner()'])].slice(0, 6), [info])
+  const [signature, setSignature] = useState(offers[0])
+  const [args, setArgs] = useState<string[]>([])
+  const [out, setOut] = useState<{ words: string[]; data: string } | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const types = (/\(([^)]*)\)/.exec(signature)?.[1] ?? '').split(',').map((t) => t.trim()).filter(Boolean)
+  const ask = async () => {
+    setBusy(true)
+    setError(null)
     setOut(null)
     try {
-      const list = args.trim() ? args.split(',').map((a) => a.trim()) : []
-      setOut(await readCall(address, signature, list))
+      setOut(await readCall(address, signature, types.map((_, i) => args[i] ?? '')))
     } catch (e) {
-      setOut({ error: e instanceof Error ? e.message : String(e) })
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
     }
   }
   return (
-    <Panel title="Read" icon={<Play className="h-4 w-4" />}>
-      <div className="space-y-2 p-4 text-xs">
-        <p className="text-muted-foreground">Call a view function against the latest block. Nothing is signed or sent.</p>
-        <div className="flex flex-wrap gap-2">
-          <input value={signature} onChange={(e) => setSignature(e.target.value)} placeholder="balanceOf(address)" className="h-9 min-w-0 flex-1 rounded-md border bg-background px-3 font-mono" aria-label="Function signature" />
-          <input value={args} onChange={(e) => setArgs(e.target.value)} placeholder="arguments, comma-separated" className="h-9 min-w-0 flex-1 rounded-md border bg-background px-3 font-mono" aria-label="Arguments" />
-          <button onClick={() => void run()} disabled={!signature.trim()} className="h-9 rounded-md border px-3 font-medium hover:bg-accent disabled:opacity-50">
-            Call
-          </button>
+    <Panel title="Ask it something" right="Free, nothing to sign">
+      <form
+        className="space-y-3 p-4 sm:p-5"
+        onSubmit={(e) => {
+          e.preventDefault()
+          void ask()
+        }}
+      >
+        <div className="flex flex-wrap gap-1.5">
+          {offers.map((s) => (
+            <button
+              key={s}
+              type="button"
+              onClick={() => {
+                setSignature(s)
+                setArgs([])
+                setOut(null)
+                setError(null)
+              }}
+              className={cn('press rounded-full border px-2.5 py-0.5 font-mono text-[11px]', s === signature ? 'border-foreground bg-foreground text-background' : 'border-foreground/15 hover:border-foreground/40')}
+            >
+              {s.slice(0, s.indexOf('('))}
+            </button>
+          ))}
         </div>
-        {out?.error && <p className="text-ask">{out.error}</p>}
-        {out?.words && (
-          <div className="space-y-1 rounded-md border bg-muted/40 p-2 font-mono">
-            {out.words.length === 0 ? (
-              <div className="text-muted-foreground">No return data ({out.data})</div>
+        <input value={signature} onChange={(e) => setSignature(e.target.value)} spellCheck={false} aria-label="The function to call" className="field h-10 w-full px-3 font-mono text-[13px]" />
+        {types.map((t, i) => (
+          <label key={`${signature}:${i}`} className="block text-xs text-muted-foreground">
+            {t}
+            <input
+              value={args[i] ?? ''}
+              onChange={(e) => setArgs((a) => types.map((_, j) => (j === i ? e.target.value : (a[j] ?? ''))))}
+              spellCheck={false}
+              placeholder={t === 'address' ? '0x…' : t.startsWith('uint') ? '1' : ''}
+              className="field mt-1 h-10 w-full px-3 font-mono text-[13px] text-foreground"
+            />
+          </label>
+        ))}
+        <button type="submit" disabled={busy} className="press inline-flex h-9 items-center gap-2 rounded-full bg-primary px-4 text-[13px] font-medium text-primary-foreground disabled:opacity-50">
+          {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />} Ask
+        </button>
+        {error && <p className="break-words text-[13px] text-ask">{error}</p>}
+        {out && (
+          <div className="rise-in divide-y rounded-lg border text-xs">
+            {out.words.length ? (
+              out.words.slice(0, 16).map((w, i) => <Word key={i} word={w} />)
             ) : (
-              out.words.map((w, i) => (
-                <div key={i} className="break-all">
-                  <span className="text-muted-foreground">[{i}]</span> {w}
-                  <span className="text-muted-foreground"> = {BigInt(w).toString()}</span>
-                </div>
-              ))
+              <p className="p-3 text-muted-foreground">It answered with nothing.</p>
             )}
           </div>
         )}
-      </div>
+      </form>
     </Panel>
+  )
+}
+
+/** One word of an answer, read as what it most likely is, with the raw word under it. */
+function Word({ word }: { word: string }) {
+  const n = BigInt(word)
+  const address = n > 0xffffffffffffffffffffffffn && n <= (1n << 160n) - 1n ? `0x${word.slice(-40)}` : null
+  return (
+    <div className="p-3">
+      <p className="num text-[13px] font-medium">{address ? <AddressLink address={address} /> : n < 1n << 128n ? n.toLocaleString('en-US') : 'A long value'}</p>
+      <p className="mt-1 break-all font-mono text-[10.5px] text-muted-foreground">{word}</p>
+    </div>
   )
 }
